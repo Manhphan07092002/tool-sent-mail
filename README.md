@@ -52,9 +52,13 @@ A Streamlit web application that automatically generates professional payslip PD
      - `footer_text`: Payslip disclaimer text
      - `document_id`: Internal reference number (optional)
      - `effectivity_date`: Format effective date (optional)
-   - **SMTP Credentials:**
-     - `smtp.email`: Your Gmail address
-     - `smtp.password`: Your Gmail App Password (see guide below)
+   - **SMTP Credentials (via `.env` or `company_config.json`):**
+     - `smtp.host` / `SMTP_HOST`: SMTP host (e.g., `mail.tranlecorp.com.vn` or `smtp.gmail.com`)
+     - `smtp.port` / `SMTP_PORT`: SMTP port (`465` for SSL/TLS, `587` for STARTTLS)
+     - `smtp.secure` / `SMTP_SECURE`: `true` for implicit SSL (`465`), `false` for STARTTLS (`587`)
+     - `smtp.user` / `SMTP_USER`: SMTP login username
+     - `smtp.password` / `SMTP_PASSWORD`: SMTP password / App Password
+     - `smtp.from_address` / `SMTP_FROM_ADDRESS`: Sender `From` email address
 4. Save the file locally
 5. **IMPORTANT:** Keep this file secure - it contains your email password!
 
@@ -119,43 +123,14 @@ A Streamlit web application that automatically generates professional payslip PD
 - Download all PDFs as ZIP file
 - Review any failures in the detailed results table
 
-## Excel File Format
+## Excel / CSV File Format (Trần Lê Payroll Layout)
 
-### Required Columns
+Hệ thống hỗ trợ trực tiếp bảng lương nhiều dòng tiêu đề **BẢNG THANH TOÁN LƯƠNG CHO CBCNV** của **Công ty Cổ phần Thiết bị Điện Trần Lê** (`.xlsx`, `.csv`) mà **không cần chỉnh sửa tay**:
 
-Your Excel file must include these columns:
-
-- `EmployeeNumber` - Unique employee identifier
-- `Name` - Employee full name
-- `Email` - Employee email address
-- `PayrollPeriod` - Pay period (e.g., "January 1-15, 2025")
-- `GrossIncome` - Total gross income
-- `TotalDeductions` - Total deductions
-- `NetPay` - Final net pay
-
-### Optional Columns
-
-For detailed payslips, include these columns:
-
-**Basic Info:**
-- `Position` - Job title
-
-**Earnings:**
-- `BasicSalary`, `Allowance`
-- `RegularHours`, `RegularAmount`
-- `RegularOTHours`, `RegularOTAmount`
-- `LegalHolidayHours`, `LegalHolidayAmount`
-- `SpecialHolidayHours`, `SpecialHolidayAmount`
-- `NightDiffHours`, `NightDiffAmount`
-- `OffsetHours`, `OffsetAmount`
-- `PaidLeaveAmount`, `AdjustmentEarnings`
-- `ThirteenthMonthPay`, `OthersEarnings`
-
-**Deductions:**
-- `SSSContribution`, `PhilhealthContribution`, `PagibigContribution`
-- `PagibigLoan`, `SSSLoan`
-- `WithholdingTax`, `AdjustmentDeductions`
-- `OthersDeductions`, `OtherDeductions`
+- Tự động đọc thông tin tiêu đề đầu bảng: Tên công ty, địa chỉ, kỳ lương (`THÁNG 10/2026`, `THÁNG 11/2026`, ...), `Ngày công tiêu chuẩn` (`24.5`).
+- Tự động ghép tiêu đề 2 tầng (`Công trong tháng`, `Phụ cấp`, `Hỗ trợ`, `Giảm trừ NPT`, `Các khoản trích trừ vào lương NLĐ: BHXH 8% / BHYT 1.5% / BHTN 1% / Cộng`, `Thuế TNCN T...`, `Thực lĩnh Chuyển khoản`), chuẩn hóa bảng mã Unicode NFC/NFD và bỏ qua các vùng tính nháp so sánh bên phải.
+- Tự động tách tên bộ phận/văn phòng từ các dòng La Mã (`I.Ban giám đốc`, `II.Phòng kế toán`, ..., `VIII . VP HỒ CHÍ MINH`, `VIII . VP HÀ NỘI`), bỏ qua dòng tổng phòng ban, dòng `Tổng cộng` và phần chữ ký cuối bảng.
+- Tùy chọn thêm cột `PDFPassword` (hoặc `Mật khẩu PDF`) nếu muốn đặt mật khẩu riêng cho từng file PDF.
 
 ### Download Template
 

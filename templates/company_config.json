@@ -1,10 +1,15 @@
 {
-  "company_name": "Your Company Name Here",
-  "footer_text": "Full details of your pay for the period covered are given above. Please check carefully. Any questions or discrepancy concerning the accuracy of this statement should be taken up with this Office immediately.",
-  "document_id": "D-HR-20001.01",
-  "effectivity_date": "January 1, 2025",
+  "company_name": "CÔNG TY CỔ PHẦN THIẾT BỊ ĐIỆN TRẦN LÊ",
+  "company_address": "275-279 Diên Hồng, phường Hòa Xuân, thành phố Đà Nẵng",
+  "footer_text": "Chi tiết thu nhập, bảo hiểm và thuế TNCN trong kỳ lương được thể hiện ở trên (Thực lĩnh chuyển khoản được làm tròn đến hàng nghìn đồng). Vui lòng kiểm tra kỹ; nếu có thắc mắc hoặc sai sót, hãy liên hệ Phòng HCNS / Kế toán ngay.",
+  "document_id": "BM-HCNS-TL01",
+  "effectivity_date": "01/01/2026",
   "smtp": {
-    "email": "your-email@gmail.com",
-    "password": "xxxx xxxx xxxx xxxx"
+    "host": "mail.tranlecorp.com.vn",
+    "port": 465,
+    "secure": true,
+    "user": "admin@tranlecorp.com.vn",
+    "password": "your-password-here",
+    "from_address": "admin@tranlecorp.com.vn"
   }
 }
