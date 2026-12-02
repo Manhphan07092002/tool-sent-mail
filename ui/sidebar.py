@@ -101,8 +101,8 @@ def render_sidebar(
     with st.sidebar:
         render_sidebar_header(active_logo_uri, smtp_dot, smtp_user_line, smtp_host_line)
         st.markdown(
-            f'<div style="font-size:12px;color:#64748b;margin:2px 0 10px 2px;" class="tl-inline-ico">'
-            f'{fi("database")}<span>CSDL SQLite: <b>{db_stats["total_records"]}</b> phiếu lưu • <b>{db_stats["activity_count"]}</b> nhật ký</span>'
+            f'<div style="font-size:12px;color:#475569;margin:2px 0 10px 2px;" class="tl-inline-ico">'
+            f'<span style="color:#1e293b;display:inline-flex;">{fi("database")}</span><span>CSDL SQLite: <b>{db_stats["total_records"]}</b> phiếu lưu • <b>{db_stats["activity_count"]}</b> nhật ký</span>'
             f'</div>',
             unsafe_allow_html=True,
         )

@@ -12,14 +12,88 @@ import pandas as pd
 import streamlit as st
 
 from ui.state import build_email_sender, valid_logo_path
+from utils import history_store, validators
 from utils.email_sender import run_custom_email_batch, run_payslip_batch
-from utils.excel_handler import list_excel_sheets, load_excel_file
-from utils.pdf_generator import (
-    create_payslip_pdf,
-    create_summary_excel_bytes,
-    create_summary_pdf,
-)
 from utils.temp_storage import build_zip_bytes, cleanup_old_temp_dirs
+
+
+def db_cache_sig(db_stats: dict | None = None) -> tuple:
+    """Return a lightweight invalidation key for SQLite read caches."""
+    stats = db_stats if db_stats is not None else history_store.get_db_stats()
+    return (
+        stats.get("db_path", ""),
+        int(stats.get("mtime_ns", 0)),
+        int(stats.get("total_records", 0)),
+        int(stats.get("live_sent_count", 0)),
+        int(stats.get("activity_count", 0)),
+    )
+
+
+@st.cache_data(show_spinner=False)
+def cached_audit_payroll(_df: pd.DataFrame, file_sig: str) -> pd.DataFrame:
+    """Cache anomaly audit rows per loaded file/sheet signature."""
+    _ = file_sig
+    return validators.audit_payroll_rows(_df)
+
+
+@st.cache_data(show_spinner=False)
+def cached_sent_emails(payroll_period: str, db_sig: tuple) -> set[str]:
+    _ = db_sig
+    return history_store.get_sent_emails_for_period(payroll_period)
+
+
+@st.cache_data(show_spinner=False)
+def cached_known_contacts(db_sig: tuple, dir_rev: int = 0) -> pd.DataFrame:
+    _ = (db_sig, dir_rev)
+    return history_store.list_known_contacts()
+
+
+@st.cache_data(show_spinner=False)
+def cached_history_periods(db_sig: tuple) -> list[str]:
+    _ = db_sig
+    return history_store.list_history_periods()
+
+
+@st.cache_data(show_spinner=False)
+def cached_query_history(
+    search_query: str,
+    limit: int,
+    period: str,
+    mode: str,
+    status: str,
+    include_id: bool,
+    db_sig: tuple,
+) -> pd.DataFrame:
+    _ = db_sig
+    return history_store.query_history(
+        search_query,
+        limit=limit,
+        period=period,
+        mode=mode,
+        status=status,
+        include_id=include_id,
+    )
+
+
+@st.cache_data(show_spinner=False)
+def cached_activity_types(db_sig: tuple) -> list[str]:
+    _ = db_sig
+    return history_store.list_activity_types()
+
+
+@st.cache_data(show_spinner=False)
+def cached_query_activity_logs(
+    search_query: str,
+    action_type: str,
+    limit: int,
+    db_sig: tuple,
+) -> pd.DataFrame:
+    _ = db_sig
+    return history_store.query_activity_logs(
+        search_query,
+        action_type=action_type,
+        limit=limit,
+    )
 
 
 @st.cache_resource(show_spinner=False)
@@ -30,11 +104,15 @@ def init_temp_cleanup_once() -> bool:
 
 @st.cache_data(show_spinner=False)
 def cached_list_sheets(raw_bytes: bytes, file_name: str) -> tuple[list[str], str]:
+    from utils.excel_handler import list_excel_sheets
+
     return list_excel_sheets(raw_bytes, file_name=file_name)
 
 
 @st.cache_data(show_spinner=False)
 def cached_load_payroll(raw_bytes: bytes, file_name: str, sheet_name: str):
+    from utils.excel_handler import load_excel_file
+
     buf = io.BytesIO(raw_bytes)
     buf.name = file_name
     df = load_excel_file(buf, sheet_name=sheet_name)
@@ -44,6 +122,8 @@ def cached_load_payroll(raw_bytes: bytes, file_name: str, sheet_name: str):
 
 @st.cache_data(show_spinner=False)
 def cached_employee_pdf(row_dict: dict, logo_path: str | None, company_config: dict, _rev: int = 2) -> tuple[bytes, str]:
+    from utils.pdf_generator import create_payslip_pdf
+
     with tempfile.TemporaryDirectory() as tmp_dir:
         out = Path(create_payslip_pdf(row_dict, output_dir=tmp_dir, logo_path=logo_path, company_config=company_config))
         return out.read_bytes(), out.name
@@ -53,6 +133,8 @@ def cached_employee_pdf(row_dict: dict, logo_path: str | None, company_config: d
 def cached_selected_zip(records: list[dict], logo_path: str | None, company_config: dict, _rev: int = 2) -> bytes:
     if not records:
         return b""
+    from utils.pdf_generator import create_payslip_pdf
+
     with tempfile.TemporaryDirectory() as tmp_dir:
         pdfs = [
             create_payslip_pdf(rec, output_dir=tmp_dir, logo_path=logo_path, company_config=company_config)
@@ -69,6 +151,8 @@ def cached_summary_pdf(
     company_config: dict,
     _rev: int = 2,
 ) -> tuple[bytes, str]:
+    from utils.pdf_generator import create_summary_pdf
+
     with tempfile.TemporaryDirectory() as tmp_dir:
         safe_period = re.sub(r"[^0-9A-Za-z_-]+", "_", period_label)
         out = Path(tmp_dir) / f"TongHopQuyLuong_{safe_period}.pdf"
@@ -78,6 +162,8 @@ def cached_summary_pdf(
 
 @st.cache_data(show_spinner=False)
 def cached_summary_excel(base_df: pd.DataFrame, period_label: str, company_config: dict) -> tuple[bytes, str]:
+    from utils.pdf_generator import create_summary_excel_bytes
+
     safe_period = re.sub(r"[^0-9A-Za-z_-]+", "_", period_label)
     return create_summary_excel_bytes(base_df, company_config=company_config), f"TongHopQuyLuong_{safe_period}.xlsx"
 

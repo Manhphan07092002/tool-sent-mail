@@ -265,8 +265,11 @@ def open_delete_contacts_dialog(contacts: list[dict]) -> None:
         st.rerun()
     if b_del.button(f"Xác nhận Xóa ({len(ids)})", type="primary", width="stretch", key="dlg_del_contacts"):
         deleted_n = delete_company_contacts(ids)
+        picked_set = st.session_state.get("bc_picked_set")
         for cid in ids:
             st.session_state.pop(f"bc_pick_{cid}", None)
+            if isinstance(picked_set, set):
+                picked_set.discard(str(cid))
         st.session_state.dir_rev = st.session_state.get("dir_rev", 0) + 1
         log_activity("Cập nhật danh bạ", f"Xóa {deleted_n} email khỏi Danh bạ")
         st.session_state.bc_dir_ok = f"Đã xóa {deleted_n} email khỏi Danh bạ Công ty."

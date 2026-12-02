@@ -9,7 +9,14 @@ import pandas as pd
 import streamlit as st
 
 import config.constants as constants
-from ui.cache import cached_list_sheets, cached_load_payroll, run_payslip_with_progress
+from ui.cache import (
+    cached_audit_payroll,
+    cached_list_sheets,
+    cached_load_payroll,
+    cached_sent_emails,
+    db_cache_sig,
+    run_payslip_with_progress,
+)
 from ui.dialogs import open_confirm_send_dialog, open_folder_picker_dialog
 from ui.icons import fi, sec_heading
 from ui.state import (
@@ -117,11 +124,11 @@ def _render_payroll_editor(
             if btn_select_all:
                 st.session_state.editor_state_df.loc[visible_indices, "Send"] = True
                 st.session_state.editor_rev = st.session_state.get("editor_rev", 0) + 1
-                st.rerun()
+                st.rerun(scope="fragment")
             elif btn_deselect_all:
                 st.session_state.editor_state_df.loc[visible_indices, "Send"] = False
                 st.session_state.editor_rev = st.session_state.get("editor_rev", 0) + 1
-                st.rerun()
+                st.rerun(scope="fragment")
 
             editor_view = pd.DataFrame(index=visible_indices)
             editor_view["Send"] = state_df.loc[visible_indices, "Send"]
@@ -340,7 +347,7 @@ def _render_dispatch_card(
 
         run_df = selected_df
         if not dry_run and not selected_df.empty:
-            already_sent = history_store.get_sent_emails_for_period(payroll_period)
+            already_sent = cached_sent_emails(payroll_period, db_cache_sig())
             dup_mask = selected_df["Email"].str.lower().isin(already_sent)
             if dup_mask.any():
                 dup_cnt = int(dup_mask.sum())
@@ -558,6 +565,70 @@ def _render_batch_results(payroll_period: str) -> None:
                     st.rerun()
 
 
+@st.fragment
+def _render_loaded_workspace(
+    df: pd.DataFrame,
+    file_sig: str,
+    payroll_period: str,
+    sheet_meta: dict,
+    audit_df: pd.DataFrame,
+    warn_indices: set,
+) -> None:
+    kpi_slot = st.empty()
+    _render_audit_warnings(audit_df, warn_indices)
+    working_df, selected_df = _render_payroll_editor(df, file_sig, payroll_period, warn_indices, kpi_slot)
+
+    with st.container(border=True):
+        sec_heading("Tùy chọn bảo mật, lời nhắn tháng & chế độ phát hành", "sliders-h-square")
+        opt_c1, opt_c2, opt_c3 = st.columns([2, 2, 1.2], vertical_alignment="bottom")
+        with opt_c1:
+            use_random_password = st.checkbox(
+                "Đặt mật khẩu PDF ngẫu nhiên 6 ký tự (gửi kèm trong email)",
+                value=True,
+                key="t1_pwd_chk",
+            )
+        with opt_c2:
+            dry_run = st.checkbox(
+                "Chế độ Chạy thử (chỉ xuất file PDF ra máy, không gửi email)",
+                value=False,
+                key="t1_dry_chk",
+            )
+        with opt_c3:
+            send_delay_sec = st.number_input(
+                "Nhịp nghỉ (giây/mail)",
+                min_value=0.0,
+                max_value=10.0,
+                value=0.5,
+                step=0.1,
+                help="Khoảng nghỉ giữa mỗi email giúp tránh bị máy chủ khóa tạm thời khi gửi đông người.",
+                key="t1_delay_num",
+            )
+        custom_email_note = st.text_area(
+            "Lời nhắn thông báo bổ sung trong nội dung email kỳ này (tùy chọn)",
+            placeholder="Ví dụ: Anh/chị vui lòng kiểm tra phiếu lương và phản hồi về Phòng HCNS trước 17h00 ngày 05/12/2026.",
+            height=68,
+            key="t1_note_txt",
+        )
+
+    _render_test_email_panel(
+        working_df,
+        sheet_meta,
+        payroll_period,
+        use_random_password=use_random_password,
+        custom_email_note=custom_email_note,
+    )
+    _render_dispatch_card(
+        selected_df,
+        audit_df,
+        sheet_meta,
+        payroll_period,
+        dry_run=dry_run,
+        use_random_password=use_random_password,
+        send_delay_sec=float(send_delay_sec),
+        custom_email_note=custom_email_note,
+    )
+
+
 def render_dispatch_tab() -> PayrollContext:
     """Render Tab 1 (Payslip Dispatch) and return the active PayrollContext."""
     ctx = PayrollContext()
@@ -629,9 +700,7 @@ def render_dispatch_tab() -> PayrollContext:
                     has_results=st.session_state.processing_results is not None,
                 )
                 payroll_period = df["PayrollPeriod"].iloc[0] if "PayrollPeriod" in df.columns else "N/A"
-                kpi_slot = st.empty()
-
-                audit_df = validators.audit_payroll_rows(df)
+                audit_df = cached_audit_payroll(df, file_sig)
                 if is_new_file:
                     history_store.log_activity(
                         "Nạp bảng lương",
@@ -640,9 +709,13 @@ def render_dispatch_tab() -> PayrollContext:
                         detail=f"Lưu ý đối soát: {len(audit_df)} mục",
                     )
                 warn_indices = set(audit_df["row_idx"].tolist()) if not audit_df.empty else set()
-                _render_audit_warnings(audit_df, warn_indices)
 
-                working_df, selected_df = _render_payroll_editor(df, file_sig, payroll_period, warn_indices, kpi_slot)
+                state_df = st.session_state.editor_state_df
+                working_df = df.copy()
+                working_df["Note"] = state_df["Note"]
+                working_df["PrintNote"] = state_df["PrintNote"]
+                st.session_state.df = working_df
+                selected_df = working_df[state_df["Send"].astype(bool)]
                 ctx = PayrollContext(
                     loaded_valid=True,
                     working_df=working_df,
@@ -651,55 +724,7 @@ def render_dispatch_tab() -> PayrollContext:
                     payroll_period=payroll_period,
                 )
 
-                with st.container(border=True):
-                    sec_heading("Tùy chọn bảo mật, lời nhắn tháng & chế độ phát hành", "sliders-h-square")
-                    opt_c1, opt_c2, opt_c3 = st.columns([2, 2, 1.2], vertical_alignment="bottom")
-                    with opt_c1:
-                        use_random_password = st.checkbox(
-                            "Đặt mật khẩu PDF ngẫu nhiên 6 ký tự (gửi kèm trong email)",
-                            value=True,
-                            key="t1_pwd_chk",
-                        )
-                    with opt_c2:
-                        dry_run = st.checkbox(
-                            "Chế độ Chạy thử (chỉ xuất file PDF ra máy, không gửi email)",
-                            value=False,
-                            key="t1_dry_chk",
-                        )
-                    with opt_c3:
-                        send_delay_sec = st.number_input(
-                            "Nhịp nghỉ (giây/mail)",
-                            min_value=0.0,
-                            max_value=10.0,
-                            value=0.5,
-                            step=0.1,
-                            help="Khoảng nghỉ giữa mỗi email giúp tránh bị máy chủ khóa tạm thời khi gửi đông người.",
-                            key="t1_delay_num",
-                        )
-                    custom_email_note = st.text_area(
-                        "Lời nhắn thông báo bổ sung trong nội dung email kỳ này (tùy chọn)",
-                        placeholder="Ví dụ: Anh/chị vui lòng kiểm tra phiếu lương và phản hồi về Phòng HCNS trước 17h00 ngày 05/12/2026.",
-                        height=68,
-                        key="t1_note_txt",
-                    )
-
-                _render_test_email_panel(
-                    working_df,
-                    sheet_meta,
-                    payroll_period,
-                    use_random_password=use_random_password,
-                    custom_email_note=custom_email_note,
-                )
-                _render_dispatch_card(
-                    selected_df,
-                    audit_df,
-                    sheet_meta,
-                    payroll_period,
-                    dry_run=dry_run,
-                    use_random_password=use_random_password,
-                    send_delay_sec=float(send_delay_sec),
-                    custom_email_note=custom_email_note,
-                )
+                _render_loaded_workspace(df, file_sig, payroll_period, sheet_meta, audit_df, warn_indices)
             else:
                 st.error("Dữ liệu bảng lương chưa hợp lệ để xử lý!")
                 for error in validation_errors:

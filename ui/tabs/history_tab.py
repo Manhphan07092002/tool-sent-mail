@@ -8,12 +8,20 @@ from pathlib import Path
 
 import streamlit as st
 
+from ui.cache import (
+    cached_activity_types,
+    cached_history_periods,
+    cached_query_activity_logs,
+    cached_query_history,
+    db_cache_sig,
+)
 from ui.icons import fi, sec_heading
 from utils import history_store
 
 
-def _render_password_lookup_subtab() -> None:
-    periods_available = history_store.list_history_periods()
+@st.fragment
+def _render_password_lookup_subtab(db_sig: tuple) -> None:
+    periods_available = cached_history_periods(db_sig)
     mode_options = {
         "": "Tất cả hình thức",
         "live": "Gửi thật (Chính thức)",
@@ -48,12 +56,14 @@ def _render_password_lookup_subtab() -> None:
         )
 
     period_arg = "" if selected_hist_period == "Tất cả kỳ lương" else selected_hist_period
-    hist_df = history_store.query_history(
+    hist_df = cached_query_history(
         hist_search,
-        limit=500,
-        period=period_arg,
-        mode=selected_hist_mode,
-        include_id=True,
+        500,
+        period_arg,
+        selected_hist_mode,
+        "",
+        True,
+        db_sig,
     )
 
     if hist_df.empty:
@@ -113,7 +123,7 @@ def _render_password_lookup_subtab() -> None:
     )
     st.download_button(
         exp_label,
-        data=hist_view.to_csv(index=False).encode("utf-8-sig"),
+        data=lambda df_exp=hist_view: df_exp.to_csv(index=False).encode("utf-8-sig"),
         file_name="nhat_ky_phieu_luong_mat_khau.csv",
         mime="text/csv",
         key="t4_dl_hist_csv",
@@ -123,13 +133,14 @@ def _render_password_lookup_subtab() -> None:
         ),
     )
 
-    locked_df = history_store.query_history(
+    locked_df = cached_query_history(
         hist_search,
-        limit=2000,
-        period=period_arg,
-        mode="live",
-        status="Đã gửi",
-        include_id=True,
+        2000,
+        period_arg,
+        "live",
+        "Đã gửi",
+        True,
+        db_sig,
     )
     with st.container(key="tl_exp_unlock"):
         with st.expander("Cấp quyền gửi lại bản đính chính (Giữ nguyên lịch sử mật khẩu cũ)", expanded=False):
@@ -169,8 +180,9 @@ def _render_password_lookup_subtab() -> None:
                     st.rerun()
 
 
-def _render_activity_log_subtab() -> None:
-    act_types = history_store.list_activity_types()
+@st.fragment
+def _render_activity_log_subtab(db_sig: tuple) -> None:
+    act_types = cached_activity_types(db_sig)
     a_c1, a_c2 = st.columns([1.8, 3.2])
     with a_c1:
         selected_act_type = st.selectbox(
@@ -185,7 +197,7 @@ def _render_activity_log_subtab() -> None:
         )
 
     act_arg = "" if selected_act_type == "Tất cả thao tác" else selected_act_type
-    act_df = history_store.query_activity_logs(act_search, action_type=act_arg, limit=500)
+    act_df = cached_query_activity_logs(act_search, act_arg, 500, db_sig)
     if act_df.empty:
         st.caption("*(Chưa có nhật ký sử dụng nào khớp với bộ lọc hiện tại)*")
         return
@@ -203,7 +215,7 @@ def _render_activity_log_subtab() -> None:
     st.dataframe(act_view, width="stretch", height=340, hide_index=True)
     st.download_button(
         "Xuất Nhật ký Sử dụng (.csv)",
-        data=act_view.to_csv(index=False).encode("utf-8-sig"),
+        data=lambda df_exp=act_view: df_exp.to_csv(index=False).encode("utf-8-sig"),
         file_name="nhat_ky_su_dung_he_thong.csv",
         mime="text/csv",
         key="t4_dl_act_csv",
@@ -212,6 +224,7 @@ def _render_activity_log_subtab() -> None:
 
 def render_history_tab(db_stats: dict) -> None:
     """Render Tab 4 (SQLite database stats, password lookup, and activity log)."""
+    db_sig = db_cache_sig(db_stats)
     with st.container(border=True):
         top_title_col, top_bk_col = st.columns([3.6, 1.4], vertical_alignment="center")
         with top_title_col:
@@ -247,6 +260,6 @@ def render_history_tab(db_stats: dict) -> None:
             ])
 
             with sub_pwd:
-                _render_password_lookup_subtab()
+                _render_password_lookup_subtab(db_sig)
             with sub_act:
-                _render_activity_log_subtab()
+                _render_activity_log_subtab(db_sig)

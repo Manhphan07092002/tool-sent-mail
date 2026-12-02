@@ -1,4 +1,4 @@
-"""Central Flaticon UIcons Thin Rounded registry, HTML helper, and Streamlit widget CSS bindings."""
+"""Central Flaticon UIcons Bold Rounded registry, HTML helper, and Streamlit widget CSS bindings."""
 
 from __future__ import annotations
 
@@ -10,9 +10,9 @@ import streamlit as st
 
 import config.constants as constants
 
-UI_FONT_PATH: Path = constants.BUNDLE_DIR / "assets" / "fonts" / "uicons-thin-rounded.woff2"
+UI_FONT_PATH: Path = constants.BUNDLE_DIR / "assets" / "fonts" / "uicons-bold-rounded.woff2"
 
-# Exact Unicode codepoints from @flaticon/flaticon-uicons 3.0.0 (uicons-thin-rounded)
+# Exact Unicode codepoints from @flaticon/flaticon-uicons 3.0.0 (uicons-bold-rounded)
 UICONS: dict[str, str] = {
     "add": "\ue02e",
     "angle-left": "\ue08e",
@@ -120,14 +120,14 @@ def uicons_font_data_uri(font_path: str = str(UI_FONT_PATH)) -> str:
 
 
 def fi(name: str, *, cls: str = "", title: str = "") -> str:
-    """Return an HTML <i> tag rendering a Flaticon UIcons Thin Rounded glyph."""
+    """Return an HTML <i> tag rendering a Flaticon UIcons Bold Rounded glyph."""
     extra_cls = f" {cls}" if cls else ""
     title_attr = f' title="{html.escape(title)}"' if title else ""
-    return f'<i class="fi fi-tr-{name}{extra_cls}" aria-hidden="true"{title_attr}></i>'
+    return f'<i class="fi fi-br-{name}{extra_cls}" aria-hidden="true"{title_attr}></i>'
 
 
 def sec_heading(title: str, icon_name: str, *, level: str = "h5") -> None:
-    """Render a crisp corporate section heading with a leading Flaticon Thin icon."""
+    """Render a crisp corporate section heading with a leading Flaticon Bold icon."""
     st.markdown(
         f'<div class="tl-sec-head tl-sec-{level}">{fi(icon_name)}<span>{html.escape(title)}</span></div>',
         unsafe_allow_html=True,
@@ -142,13 +142,14 @@ def _selector_rules(bindings: list[tuple[str, str, str]]) -> str:
     return "\n    ".join(lines)
 
 
+@st.cache_data(show_spinner=False)
 def build_uicons_css() -> str:
-    """Generate offline @font-face, .fi-tr-* glyph rules, and Streamlit widget icon bindings."""
+    """Generate offline @font-face, .fi-br-* glyph rules, and Streamlit widget icon bindings."""
     font_uri = uicons_font_data_uri()
     font_face_block = (
         f"""
     @font-face {{
-        font-family: "uicons-thin-rounded";
+        font-family: "uicons-bold-rounded";
         src: url("{font_uri}") format("woff2");
         font-weight: normal;
         font-style: normal;
@@ -159,7 +160,7 @@ def build_uicons_css() -> str:
     )
 
     glyph_rules = "\n    ".join(
-        f'.fi-tr-{name}::before {{ content: "{_css_hex(name)}"; }}'
+        f'.fi-br-{name}::before {{ content: "{_css_hex(name)}"; }}'
         for name in UICONS
     )
 
@@ -190,6 +191,7 @@ def build_uicons_css() -> str:
         (".st-key-btn_open_imp_dlg button", "file-upload"),
         (".st-key-bc_all_btn button", "check-circle"),
         (".st-key-bc_none_btn button", "square"),
+        (".st-key-bc_edit_sel_btn button", "customize-edit"),
         (".st-key-bc_del_sel_btn button", "trash-empty"),
         (".st-key-bc_pg_prev button", "angle-left"),
         (".st-key-btn_bc_open_confirm button", "megaphone"),
@@ -293,8 +295,8 @@ def build_uicons_css() -> str:
 
     return f"""
 <style>{font_face_block}
-    i.fi[class*="fi-tr-"] {{
-        font-family: "uicons-thin-rounded" !important;
+    i.fi[class*="fi-br-"] {{
+        font-family: "uicons-bold-rounded" !important;
         font-style: normal !important;
         font-weight: 400 !important;
         font-variant: normal;
@@ -327,7 +329,7 @@ def build_uicons_css() -> str:
         margin: 4px 0 8px 0;
     }}
     .tl-sec-head i.fi {{
-        font-size: 18px;
+        font-size: 17.5px;
         color: #ea580c;
     }}
 
@@ -344,7 +346,7 @@ def build_uicons_css() -> str:
 
     /* Shared ::before / ::after typography for Streamlit native widgets */
     {all_btn_css} {{
-        font-family: "uicons-thin-rounded" !important;
+        font-family: "uicons-bold-rounded" !important;
         font-style: normal !important;
         font-weight: 400 !important;
         font-size: 15px;
@@ -356,7 +358,7 @@ def build_uicons_css() -> str:
         -webkit-font-smoothing: antialiased;
     }}
     {all_icon_only_css} {{
-        font-family: "uicons-thin-rounded" !important;
+        font-family: "uicons-bold-rounded" !important;
         font-style: normal !important;
         font-weight: 400 !important;
         font-size: 15px;
@@ -368,7 +370,7 @@ def build_uicons_css() -> str:
         -webkit-font-smoothing: antialiased;
     }}
     {all_after_css} {{
-        font-family: "uicons-thin-rounded" !important;
+        font-family: "uicons-bold-rounded" !important;
         font-style: normal !important;
         font-weight: 400 !important;
         font-size: 15px;
@@ -380,7 +382,7 @@ def build_uicons_css() -> str:
         -webkit-font-smoothing: antialiased;
     }}
     {all_tab_css} {{
-        font-family: "uicons-thin-rounded" !important;
+        font-family: "uicons-bold-rounded" !important;
         font-style: normal !important;
         font-weight: 400 !important;
         font-size: 15.5px;
@@ -393,16 +395,16 @@ def build_uicons_css() -> str:
     }}
     {all_exp_css},
     {all_lbl_css} {{
-        font-family: "uicons-thin-rounded" !important;
+        font-family: "uicons-bold-rounded" !important;
         font-style: normal !important;
         font-weight: 400 !important;
-        font-size: 14.5px;
+        font-size: 15px;
         line-height: 1;
         display: inline-flex;
         align-items: center;
         margin-right: 7px;
         vertical-align: -2px;
-        color: #475569;
+        color: #1e293b;
         -webkit-font-smoothing: antialiased;
     }}
 

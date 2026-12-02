@@ -16,17 +16,24 @@ from ui.cache import (
 from ui.icons import sec_heading
 from ui.state import PayrollContext, build_company_config, valid_logo_path
 from utils import history_store
-from utils.pdf_generator import _summarize_departments, has_unicode_pdf_font
 
 
-def render_reports_tab(ctx: PayrollContext) -> None:
-    """Render Tab 3 (Employee PDF preview, ZIP export, and Executive Summary PDF/Excel)."""
-    if not ctx.loaded_valid:
-        st.info(
-            "Vui lòng tải file bảng lương hợp lệ tại tab **Phát hành Phiếu lương** "
-            "để xem trước PDF và xuất báo cáo tổng hợp trình Ban Giám Đốc."
-        )
-        return
+def _current_selected_df(fallback_df: pd.DataFrame) -> pd.DataFrame:
+    df_full = st.session_state.get("df")
+    state_df = st.session_state.get("editor_state_df")
+    if df_full is not None and state_df is not None and len(df_full) == len(state_df):
+        return df_full[state_df["Send"].astype(bool)]
+    return fallback_df
+
+
+@st.fragment
+def _render_reports_workspace(
+    working_df: pd.DataFrame,
+    selected_df: pd.DataFrame,
+    payroll_period: str,
+    sheet_meta: dict,
+) -> None:
+    from utils.pdf_generator import _summarize_departments, has_unicode_pdf_font
 
     if not has_unicode_pdf_font():
         st.warning(
@@ -34,10 +41,8 @@ def render_reports_tab(ctx: PayrollContext) -> None:
             "Hãy chép `DejaVuSans.ttf` vào thư mục `assets/` để tránh lỗi dấu trên PDF."
         )
 
-    working_df = ctx.working_df
-    selected_df = ctx.selected_df
-    payroll_period = ctx.payroll_period
-    preview_cfg = build_company_config(ctx.sheet_meta)
+    selected_df = _current_selected_df(selected_df)
+    preview_cfg = build_company_config(sheet_meta)
     logo_valid = valid_logo_path(st.session_state.company_logo_path)
 
     with st.container(border=True):
@@ -50,17 +55,18 @@ def render_reports_tab(ctx: PayrollContext) -> None:
                 format_func=lambda i: f"{working_df.iloc[i].get('STT') or i + 1}. {working_df.iloc[i]['EmployeeNumber']} — {working_df.iloc[i]['Name']} ({working_df.iloc[i].get('Department') or 'Khối chung'})",
                 key="live_preview_emp_idx",
             )
-        prev_bytes, prev_name = cached_employee_pdf(working_df.iloc[prev_idx].to_dict(), logo_valid, preview_cfg)
+        prev_row_dict = working_df.iloc[prev_idx].to_dict()
+        prev_emp_label = f"{prev_row_dict['EmployeeNumber']} — {prev_row_dict['Name']}"
+        safe_emp_code = re.sub(r"[^0-9A-Za-z_-]+", "_", str(prev_row_dict.get("EmployeeNumber") or "NV"))
         with p_c2:
-            prev_emp_label = f"{working_df.iloc[prev_idx]['EmployeeNumber']} — {working_df.iloc[prev_idx]['Name']}"
             st.download_button(
                 "Tải phiếu này (.pdf)",
-                data=prev_bytes,
-                file_name=prev_name,
+                data=lambda r=prev_row_dict, lg=logo_valid, cfg=preview_cfg: cached_employee_pdf(r, lg, cfg)[0],
+                file_name=f"PhieuLuong_{safe_emp_code}.pdf",
                 mime="application/pdf",
                 width="stretch",
                 key="t3_dl_emp_pdf",
-                on_click=lambda lbl=prev_emp_label, per=payroll_period, fn=prev_name: history_store.log_activity(
+                on_click=lambda lbl=prev_emp_label, per=payroll_period, fn=f"PhieuLuong_{safe_emp_code}.pdf": history_store.log_activity(
                     "Tải PDF trực tiếp",
                     f"Tải phiếu lương PDF cá nhân ({lbl})",
                     payroll_period=per,
@@ -86,7 +92,8 @@ def render_reports_tab(ctx: PayrollContext) -> None:
                 ),
             )
 
-        if st.toggle("Hiển thị khung xem trực tiếp mặt phiếu PDF ngay trên trang", value=True, key="toggle_emp_pdf"):
+        if st.toggle("Hiển thị khung xem trực tiếp mặt phiếu PDF ngay trên trang", value=False, key="toggle_emp_pdf"):
+            prev_bytes, _ = cached_employee_pdf(prev_row_dict, logo_valid, preview_cfg)
             st.pdf(prev_bytes, height=540)
 
     with st.container(border=True):
@@ -115,13 +122,14 @@ def render_reports_tab(ctx: PayrollContext) -> None:
             f"`{(tot_gross + tot_emp_ins):,.0f} VNĐ`"
         )
 
-        sum_pdf_bytes, sum_pdf_name = cached_summary_pdf(working_df, payroll_period, logo_valid, preview_cfg)
-        sum_xlsx_bytes, sum_xlsx_name = cached_summary_excel(working_df, payroll_period, preview_cfg)
+        safe_period = re.sub(r"[^0-9A-Za-z_-]+", "_", payroll_period)
+        sum_pdf_name = f"TongHopQuyLuong_{safe_period}.pdf"
+        sum_xlsx_name = f"TongHopQuyLuong_{safe_period}.xlsx"
         ex_c1, ex_c2 = st.columns(2)
         with ex_c1:
             st.download_button(
                 "Tải PDF Báo cáo Tổng hợp (Trình ký BGĐ)",
-                data=sum_pdf_bytes,
+                data=lambda df_w=working_df, per=payroll_period, lg=logo_valid, cfg=preview_cfg: cached_summary_pdf(df_w, per, lg, cfg)[0],
                 file_name=sum_pdf_name,
                 mime="application/pdf",
                 type="primary",
@@ -137,7 +145,7 @@ def render_reports_tab(ctx: PayrollContext) -> None:
         with ex_c2:
             st.download_button(
                 "Tải Excel Tổng hợp Quỹ lương (.xlsx)",
-                data=sum_xlsx_bytes,
+                data=lambda df_w=working_df, per=payroll_period, cfg=preview_cfg: cached_summary_excel(df_w, per, cfg)[0],
                 file_name=sum_xlsx_name,
                 mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
                 width="stretch",
@@ -151,4 +159,22 @@ def render_reports_tab(ctx: PayrollContext) -> None:
             )
 
         if st.toggle("Xem trực tiếp bản in PDF Báo cáo Tổng hợp", value=False, key="toggle_sum_pdf"):
+            sum_pdf_bytes, _ = cached_summary_pdf(working_df, payroll_period, logo_valid, preview_cfg)
             st.pdf(sum_pdf_bytes, height=540)
+
+
+def render_reports_tab(ctx: PayrollContext) -> None:
+    """Render Tab 3 (Employee PDF preview, ZIP export, and Executive Summary PDF/Excel)."""
+    if not ctx.loaded_valid:
+        st.info(
+            "Vui lòng tải file bảng lương hợp lệ tại tab **Phát hành Phiếu lương** "
+            "để xem trước PDF và xuất báo cáo tổng hợp trình Ban Giám Đốc."
+        )
+        return
+
+    _render_reports_workspace(
+        ctx.working_df,
+        ctx.selected_df,
+        ctx.payroll_period,
+        ctx.sheet_meta,
+    )

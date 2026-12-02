@@ -20,6 +20,7 @@ from utils import history_store, validators
 from utils.temp_storage import make_temp_dir
 
 
+@st.fragment
 def _render_settings_form(s_rev: int) -> None:
     with st.container(border=True):
         sec_heading("Thiết lập Thông tin Công ty, Biểu mẫu PDF & Máy chủ Email SMTP", "building")
@@ -141,13 +142,13 @@ def _render_settings_form(s_rev: int) -> None:
             st.rerun()
 
 
+@st.fragment
 def _render_json_and_logo_panel(s_rev: int, active_logo_uri: str) -> None:
     with st.container(border=True):
         sec_heading("Nhập / Xuất file cấu hình JSON", "folder-open")
-        current_cfg_bytes = constants.serialize_company_config_bytes(current_config_dict())
         st.download_button(
             "Xuất file company_config.json hiện tại",
-            data=current_cfg_bytes,
+            data=lambda: constants.serialize_company_config_bytes(current_config_dict()),
             file_name="company_config.json",
             mime="application/json",
             width="stretch",

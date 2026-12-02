@@ -1,8 +1,6 @@
-"""Paginated interactive company contact directory component."""
+"""Fast interactive company contact directory component backed by a single data_editor."""
 
 from __future__ import annotations
-
-import html
 
 import pandas as pd
 import streamlit as st
@@ -20,7 +18,7 @@ def render_modern_directory(
     *,
     selection_for_send: bool = True,
 ) -> list[dict]:
-    """Render modern Directory Table (first col: Chọn, last col: Thao tác Sửa/Xóa) + modal Add/Import/Delete."""
+    """Render high-speed contact directory (single data_editor + toolbar Edit/Delete/Add/Import)."""
     rows_all = base_roster_df.to_dict("records") if not base_roster_df.empty else []
     existing_mails = {str(r.get("Email", "")).strip().lower() for r in rows_all if r.get("Email")}
 
@@ -37,7 +35,11 @@ def render_modern_directory(
         if st.button("Nhập Excel", width="stretch", key="btn_open_imp_dlg"):
             open_import_contacts_dialog(tab1_records=tab1_records)
 
-    filtered_rows = []
+    if "bc_picked_set" not in st.session_state:
+        st.session_state.bc_picked_set = set()
+    picked_set: set[str] = set(st.session_state.bc_picked_set)
+
+    filtered_rows: list[dict] = []
     for pos, r in enumerate(rows_all):
         cid = r.get("id")
         r_key = str(int(cid)) if pd.notna(cid) and cid is not None else f"tmp_{pos}"
@@ -50,82 +52,75 @@ def render_modern_directory(
                 continue
         filtered_rows.append(r)
 
-    checked_all = [r for r in rows_all if st.session_state.get(f"bc_pick_{r.get('_row_key')}", False)]
+    filtered_keys = [r["_row_key"] for r in filtered_rows]
+    sel_rev = int(st.session_state.get("bc_dir_sel_rev", 0))
+    dir_rev = int(st.session_state.get("dir_rev", 0))
+    table_key = f"bc_dir_editor_{dir_rev}_{sel_rev}_{'|'.join(sel_depts)}_{kw}_{int(selection_for_send)}"
+
+    if filtered_rows:
+        view_df = pd.DataFrame(
+            {
+                "Chọn": [r["_row_key"] in picked_set for r in filtered_rows],
+                "Mã NV": [str(r.get("EmployeeNumber") or "—") for r in filtered_rows],
+                "Họ và tên": [str(r.get("Name") or "—") for r in filtered_rows],
+                "Bộ phận": [str(r.get("Department") or "—") for r in filtered_rows],
+                "Email": [str(r.get("Email") or "") for r in filtered_rows],
+            }
+        )
+        edited_df = st.data_editor(
+            view_df,
+            width="stretch",
+            height=340,
+            hide_index=True,
+            disabled=["Mã NV", "Họ và tên", "Bộ phận", "Email"],
+            column_config={
+                "Chọn": st.column_config.CheckboxColumn("Chọn", width="small"),
+                "Mã NV": st.column_config.TextColumn("Mã NV", width="small"),
+                "Họ và tên": st.column_config.TextColumn("Họ và tên", width="medium"),
+                "Bộ phận": st.column_config.TextColumn("Bộ phận", width="medium"),
+                "Email": st.column_config.TextColumn("Email", width="large"),
+            },
+            key=table_key,
+        )
+        new_flags = edited_df["Chọn"].astype(bool).tolist()
+        for r_key, is_checked in zip(filtered_keys, new_flags):
+            if is_checked:
+                picked_set.add(r_key)
+            else:
+                picked_set.discard(r_key)
+        st.session_state.bc_picked_set = picked_set
+    else:
+        st.caption("*(Không có liên hệ nào phù hợp — bấm **Thêm email** hoặc **Nhập Excel** để bổ sung)*")
+
+    checked_all = [r for r in rows_all if r["_row_key"] in picked_set]
     checked_deletable = [r for r in checked_all if pd.notna(r.get("id")) and r.get("id") is not None]
 
     if selection_for_send:
-        act1, act2, act3, act_info = st.columns([1, 1, 1.3, 2.7], gap="small", vertical_alignment="center")
+        act1, act2, act3, act4, act_info = st.columns([0.95, 0.95, 0.9, 1.25, 2.2], gap="small", vertical_alignment="center")
         if act1.button("Chọn hết", width="stretch", key="bc_all_btn", disabled=not filtered_rows):
-            for r in filtered_rows:
-                st.session_state[f"bc_pick_{r['_row_key']}"] = True
-            st.rerun()
+            picked_set.update(filtered_keys)
+            st.session_state.bc_picked_set = picked_set
+            st.session_state.bc_dir_sel_rev = sel_rev + 1
+            st.rerun(scope="fragment")
         if act2.button("Bỏ chọn", width="stretch", key="bc_none_btn", disabled=not filtered_rows):
-            for r in filtered_rows:
-                st.session_state[f"bc_pick_{r['_row_key']}"] = False
-            st.rerun()
-        if act3.button(f"Xóa đã chọn ({len(checked_deletable)})", width="stretch", key="bc_del_sel_btn", disabled=not checked_deletable):
+            picked_set.difference_update(filtered_keys)
+            st.session_state.bc_picked_set = picked_set
+            st.session_state.bc_dir_sel_rev = sel_rev + 1
+            st.rerun(scope="fragment")
+        if act3.button("Sửa (1)", width="stretch", key="bc_edit_sel_btn", disabled=len(checked_deletable) != 1):
+            open_contact_form_dialog(mode="edit", contact=checked_deletable[0], existing_emails=existing_mails)
+        if act4.button(f"Xóa ({len(checked_deletable)})", width="stretch", key="bc_del_sel_btn", disabled=not checked_deletable):
             open_delete_contacts_dialog(checked_deletable)
         act_info.caption(f"Hiển thị **{len(filtered_rows)}/{len(rows_all)}** liên hệ • Đang chọn gửi: **{len(checked_all)}**")
     else:
-        act3, act_info = st.columns([1.4, 4.6], gap="small", vertical_alignment="center")
-        if act3.button(f"Xóa đã chọn ({len(checked_deletable)})", width="stretch", key="bc_del_sel_btn", disabled=not checked_deletable):
+        act3, act4, act_info = st.columns([0.95, 1.3, 3.75], gap="small", vertical_alignment="center")
+        if act3.button("Sửa (1)", width="stretch", key="bc_edit_sel_btn", disabled=len(checked_deletable) != 1):
+            open_contact_form_dialog(mode="edit", contact=checked_deletable[0], existing_emails=existing_mails)
+        if act4.button(f"Xóa đã chọn ({len(checked_deletable)})", width="stretch", key="bc_del_sel_btn", disabled=not checked_deletable):
             open_delete_contacts_dialog(checked_deletable)
         act_info.caption(
             f"Hiển thị **{len(filtered_rows)}/{len(rows_all)}** liên hệ • "
-            f"Chế độ Toàn công ty luôn gửi tất cả **{len(rows_all)}** người (tích `Chọn` chỉ để xóa)"
+            f"Chế độ Toàn công ty luôn gửi tất cả **{len(rows_all)}** người (tích `Chọn` để Sửa hoặc Xóa)"
         )
 
-    page_size = 40
-    total_pages = max(1, (len(filtered_rows) + page_size - 1) // page_size)
-    cur_page = min(max(1, int(st.session_state.get("bc_dir_page", 1))), total_pages)
-    if total_pages > 1:
-        pg1, pg2, pg3 = st.columns([1, 2, 1], vertical_alignment="center")
-        if pg1.button("Trang trước", disabled=cur_page <= 1, key="bc_pg_prev", width="stretch"):
-            st.session_state.bc_dir_page = cur_page - 1
-            st.rerun()
-        pg2.caption(f"Trang **{cur_page}/{total_pages}** ({len(filtered_rows)} liên hệ)")
-        if pg3.button("Trang sau", disabled=cur_page >= total_pages, key="bc_pg_next", width="stretch"):
-            st.session_state.bc_dir_page = cur_page + 1
-            st.rerun()
-    start_i = (cur_page - 1) * page_size
-    page_rows = filtered_rows[start_i:start_i + page_size]
-
-    col_ratios = [0.68, 0.85, 1.85, 1.4, 2.25, 1.1]
-    with st.container(height=350, border=True, key="tl_dir_table"):
-        with st.container(key="tl_dir_head"):
-            hc = st.columns(col_ratios, gap="small", vertical_alignment="center")
-            hc[0].markdown("Chọn")
-            hc[1].markdown("Mã NV")
-            hc[2].markdown("Họ và tên")
-            hc[3].markdown("Bộ phận")
-            hc[4].markdown("Email")
-            hc[5].markdown("Thao tác")
-
-        if not page_rows:
-            st.caption("*(Không có liên hệ nào phù hợp — bấm **Thêm email** hoặc **Nhập Excel** để bổ sung)*")
-        for r in page_rows:
-            r_key = r["_row_key"]
-            has_db_id = pd.notna(r.get("id")) and r.get("id") is not None
-            rc = st.columns(col_ratios, gap="small", vertical_alignment="center")
-            with rc[0]:
-                st.checkbox("Chọn", key=f"bc_pick_{r_key}", label_visibility="collapsed")
-            emp_s = html.escape(str(r.get("EmployeeNumber") or "—"))
-            name_s = html.escape(str(r.get("Name") or "—"))
-            dept_raw = str(r.get("Department") or "").strip()
-            dept_s = html.escape(dept_raw) if dept_raw else "—"
-            mail_s = html.escape(str(r.get("Email") or ""))
-            rc[1].markdown(f'<span class="tl-tbl-code">{emp_s}</span>', unsafe_allow_html=True)
-            rc[2].markdown(f'<span class="tl-tbl-name">{name_s}</span>', unsafe_allow_html=True)
-            rc[3].markdown(
-                f'<span class="tl-tbl-dept" title="{dept_s}">{dept_s}</span>' if dept_raw else "—",
-                unsafe_allow_html=True,
-            )
-            rc[4].markdown(f'<span class="tl-tbl-mail">{mail_s}</span>', unsafe_allow_html=True)
-            with rc[5]:
-                with st.container(horizontal=True, gap="small"):
-                    if st.button("", key=f"bc_edit_{r_key}", help=f"Sửa {r.get('Name')}", disabled=not has_db_id):
-                        open_contact_form_dialog(mode="edit", contact=r, existing_emails=existing_mails)
-                    if st.button("", key=f"bc_del_{r_key}", help=f"Xóa {r.get('Email')}", disabled=not has_db_id):
-                        open_delete_contacts_dialog([r])
-
-    return [r for r in rows_all if st.session_state.get(f"bc_pick_{r.get('_row_key')}", False)]
+    return checked_all

@@ -18,6 +18,9 @@ datas = [
 binaries = []
 hiddenimports = [
     "sqlite3",
+    "openpyxl",
+    "reportlab",
+    "PIL",
     "config.constants",
     "ui.cache",
     "ui.components.directory_table",
@@ -56,7 +59,6 @@ for dist_name in (
     "openpyxl",
     "reportlab",
     "pillow",
-    "altair",
     "pyarrow",
 ):
     try:
@@ -65,6 +67,65 @@ for dist_name in (
         pass
 
 icon_file = project_dir / "assets" / "app_icon.ico"
+
+_UNUSED_PYARROW_BIN_PREFIXES = (
+    "pyarrow/arrow_flight",
+    "pyarrow/arrow_python_flight",
+    "pyarrow/parquet",
+    "pyarrow/arrow_python_parquet",
+    "pyarrow/arrow_s3",
+    "pyarrow/arrow_substrait",
+    "pyarrow/arrow_dataset",
+    "pyarrow/arrow_acero",
+    "pyarrow/_flight",
+    "pyarrow/_parquet",
+    "pyarrow/_dataset",
+    "pyarrow/_acero",
+    "pyarrow/_substrait",
+    "pyarrow/_s3fs",
+    "pyarrow/_orc",
+    "pyarrow/_azurefs",
+    "pyarrow/_gcsfs",
+    "pyarrow/_hdfs",
+)
+
+_KEPT_ZONES = {
+    "asia/ho_chi_minh",
+    "asia/saigon",
+    "asia/bangkok",
+    "asia/singapore",
+    "asia/tokyo",
+    "asia/shanghai",
+    "europe/london",
+    "us/eastern",
+    "us/pacific",
+}
+
+
+def _keep_binary(dest_name: str) -> bool:
+    norm = dest_name.replace("\\", "/").lower()
+    if norm.startswith(_UNUSED_PYARROW_BIN_PREFIXES):
+        return False
+    if norm.startswith("pil/_avif"):
+        return False
+    return True
+
+
+def _keep_data(dest_name: str) -> bool:
+    norm = dest_name.replace("\\", "/").lower()
+    if norm.startswith(("pyarrow/include/", "pyarrow/src/")):
+        return False
+    if norm.startswith("pyarrow/") and norm.endswith(
+        (".h", ".hpp", ".lib", ".pyx", ".pxd", ".pxi", ".cc", ".cpp")
+    ):
+        return False
+    if "/zoneinfo/" in norm and norm.startswith(("tzdata/zoneinfo/", "pytz/zoneinfo/")):
+        rel = norm.split("/zoneinfo/", 1)[1]
+        if "/" not in rel or rel.endswith(".py") or rel.startswith("etc/") or rel in _KEPT_ZONES:
+            return True
+        return False
+    return True
+
 
 a = Analysis(
     [str(project_dir / "launcher.py")],
@@ -82,12 +143,23 @@ a = Analysis(
         "pytest",
         "IPython",
         "pydeck",
+        "altair",
+        "pyarrow.flight",
+        "pyarrow.parquet",
+        "pyarrow.dataset",
+        "pyarrow.acero",
+        "pyarrow.substrait",
+        "pyarrow.orc",
+        "PIL.AvifImagePlugin",
         "streamlit.testing",
         "streamlit.external.langchain",
     ],
     noarchive=False,
     optimize=0,
 )
+a.binaries = [entry for entry in a.binaries if _keep_binary(entry[0])]
+a.datas = [entry for entry in a.datas if _keep_data(entry[0])]
+
 pyz = PYZ(a.pure)
 
 exe = EXE(
@@ -99,7 +171,7 @@ exe = EXE(
     debug=False,
     bootloader_ignore_signals=False,
     strip=False,
-    upx=True,
+    upx=False,
     console=False,
     disable_windowed_traceback=False,
     icon=str(icon_file) if icon_file.exists() else None,
@@ -110,7 +182,7 @@ coll = COLLECT(
     a.binaries,
     a.datas,
     strip=False,
-    upx=True,
+    upx=False,
     upx_exclude=[],
     name="PayslipAutomation",
 )

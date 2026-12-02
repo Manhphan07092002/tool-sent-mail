@@ -68,7 +68,14 @@ $isccCandidates = @(
 $iscc = $isccCandidates | Where-Object { Test-Path $_ } | Select-Object -First 1
 if ($iscc) {
     Write-Host "==> Compiling Windows Setup Installer (PayslipAutomation_Setup.exe)..." -ForegroundColor Cyan
-    Invoke-NativeStep { & $iscc (Join-Path $PSScriptRoot "installer.iss") } "Inno Setup compilation failed (close PayslipAutomation_Setup.exe if open)"
+    for ($attempt = 1; $attempt -le 3; $attempt++) {
+        & $iscc (Join-Path $PSScriptRoot "installer.iss")
+        if ($LASTEXITCODE -eq 0) { break }
+        if ($attempt -eq 3) {
+            throw "Inno Setup compilation failed (close PayslipAutomation_Setup.exe if open) (exit code $LASTEXITCODE)"
+        }
+        Start-Sleep -Seconds 2
+    }
     Write-Host "`n==> Setup Installer ready: $(Join-Path $PSScriptRoot 'dist\PayslipAutomation_Setup.exe')" -ForegroundColor Green
 } else {
     Write-Warning "Inno Setup 6 (ISCC.exe) not found; portable folder generated at $outDir"

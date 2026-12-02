@@ -16,30 +16,7 @@ import urllib.request
 import webbrowser
 from pathlib import Path
 
-# Keep explicit imports so PyInstaller bundles all app modules cleanly
-# Note: streamlit_pdf must NOT be imported before Streamlit Server initializes BidiComponentManager
-from streamlit import config as _st_config
-from streamlit.web import bootstrap
-
 import config.constants as _constants
-import ui.cache  # noqa: F401
-import ui.components.directory_table  # noqa: F401
-import ui.dialogs  # noqa: F401
-import ui.icons  # noqa: F401
-import ui.sidebar  # noqa: F401
-import ui.state  # noqa: F401
-import ui.styles  # noqa: F401
-import ui.tabs.broadcast_tab  # noqa: F401
-import ui.tabs.dispatch_tab  # noqa: F401
-import ui.tabs.history_tab  # noqa: F401
-import ui.tabs.reports_tab  # noqa: F401
-import ui.tabs.settings_tab  # noqa: F401
-import utils.email_sender  # noqa: F401
-import utils.excel_handler  # noqa: F401
-import utils.history_store  # noqa: F401
-import utils.pdf_generator  # noqa: F401
-import utils.temp_storage  # noqa: F401
-import utils.validators  # noqa: F401
 
 HOST = "127.0.0.1"
 DEFAULT_PORT = 8501
@@ -50,8 +27,8 @@ _LOG_STREAM: object | None = None
 
 
 def _acquire_app_mutex() -> None:
-    """Hold session and global OS mutexes while server runs so Inno Setup detects active instances."""
-    if sys.platform == "win32":
+    """Hold session and global OS mutexes only for frozen EXE runs."""
+    if sys.platform == "win32" and getattr(sys, "frozen", False):
         import ctypes
 
         for name in APP_MUTEX_NAMES:
@@ -97,7 +74,7 @@ def _configure_console_utf8(log_dir: Path | None = None) -> None:
 
 def _is_streamlit_alive(port: int) -> bool:
     try:
-        with _DIRECT_OPENER.open(f"http://{HOST}:{port}/_stcore/health", timeout=0.8) as resp:
+        with _DIRECT_OPENER.open(f"http://{HOST}:{port}/_stcore/health", timeout=0.1) as resp:
             return resp.status == 200 and b"ok" in resp.read().lower()
     except Exception:
         return False
@@ -151,10 +128,14 @@ def _shutdown_server(port_file: Path, port: int) -> None:
 
 
 def _find_free_port(start_port: int = DEFAULT_PORT, max_tries: int = 20) -> int:
+    # shortcut: bind() avoids Windows 2s loopback SYN-retransmit stall from connect_ex() on closed ports
     for port in range(start_port, start_port + max_tries):
         with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
-            if sock.connect_ex((HOST, port)) != 0:
+            try:
+                sock.bind((HOST, port))
                 return port
+            except OSError:
+                continue
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
         sock.bind((HOST, 0))
         return int(sock.getsockname()[1])
@@ -194,6 +175,8 @@ def _open_ui(url: str, prefer_app_window: bool = True) -> subprocess.Popen[bytes
                         "--no-first-run",
                         "--no-default-browser-check",
                         "--disable-background-mode",
+                        "--disable-extensions",
+                        "--disable-sync",
                     ]
                 )
             except OSError:
@@ -202,25 +185,66 @@ def _open_ui(url: str, prefer_app_window: bool = True) -> subprocess.Popen[bytes
     return None
 
 
+def _active_session_count() -> int:
+    from streamlit.runtime import Runtime
+
+    if not Runtime.exists():
+        return 0
+    try:
+        return int(Runtime.instance()._session_mgr.num_active_sessions())
+    except Exception:
+        return 0
+
+
+def _wait_for_ui_close(
+    connect_timeout_sec: float = 90.0,
+    disconnect_grace_sec: float = 4.0,
+    poll_interval_sec: float = 0.5,
+) -> None:
+    # msedge.exe delegates/relaunches on Windows and exits its initial PID immediately, so track live WebSocket sessions instead.
+    deadline = time.monotonic() + connect_timeout_sec
+    while time.monotonic() < deadline:
+        if _active_session_count() > 0:
+            break
+        time.sleep(poll_interval_sec)
+    else:
+        return
+
+    idle_since: float | None = None
+    while True:
+        if _active_session_count() > 0:
+            idle_since = None
+        else:
+            now = time.monotonic()
+            if idle_since is None:
+                idle_since = now
+            elif now - idle_since >= disconnect_grace_sec:
+                return
+        time.sleep(poll_interval_sec)
+
+
 def _open_when_ready(
     port: int,
     prefer_app_window: bool,
     port_file: Path,
     auto_exit: bool = True,
 ) -> None:
+    if prefer_app_window:
+        _edge_app_profile_dir()
     url = f"http://{HOST}:{port}"
-    for _ in range(100):
+    for _ in range(600):
         if _is_streamlit_alive(port):
             break
-        time.sleep(0.2)
-    proc = _open_ui(url, prefer_app_window=prefer_app_window)
-    if auto_exit and proc is not None:
-        proc.wait()
+        time.sleep(0.05)
+    else:
+        return
+    _open_ui(url, prefer_app_window=prefer_app_window)
+    if auto_exit:
+        _wait_for_ui_close()
         _shutdown_server(port_file, port)
 
 
 def main() -> None:
-    _configure_console_utf8()
     os.chdir(_constants.APP_DIR)
     port_file = _constants.APP_DIR / ".server_port"
 
@@ -235,8 +259,10 @@ def main() -> None:
             _open_ui(f"http://{HOST}:{active_port}", prefer_app_window=prefer_app_window)
         return
 
+    _configure_console_utf8()
+
     (_constants.APP_DIR / "payslips").mkdir(parents=True, exist_ok=True)
-    db_file = utils.history_store.init_db()
+    db_file = _constants.APP_DIR / "payslip_history.db"
     port = _find_free_port(DEFAULT_PORT)
     _acquire_app_mutex()
     _register_port_file(port_file, port)
@@ -259,6 +285,9 @@ def main() -> None:
             daemon=True,
         ).start()
 
+    from streamlit import config as _st_config
+    from streamlit.web import bootstrap
+
     flag_options = {
         "global_developmentMode": False,
         "server_address": HOST,
@@ -280,7 +309,8 @@ def _report_fatal_error(exc: BaseException, headless: bool) -> None:
         log_path.write_text(tb, encoding="utf-8")
     except OSError:
         pass
-    print(f"\n[LỖI KHỞI ĐỘNG] {exc}\n{tb}", file=sys.stderr, flush=True)
+    if sys.stderr is not None:
+        print(f"\n[LỖI KHỞI ĐỘNG] {exc}\n{tb}", file=sys.stderr, flush=True)
     if sys.platform == "win32" and not headless:
         try:
             import ctypes

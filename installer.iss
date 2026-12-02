@@ -23,10 +23,11 @@ OutputBaseFilename=PayslipAutomation_Setup
 SetupIconFile=assets\app_icon.ico
 UninstallDisplayIcon={app}\{#MyAppExeName}
 UninstallDisplayName={#MyAppName}
-AppMutex=TranLePayslipAutomationMutex,Global\TranLePayslipAutomationMutex
 CloseApplications=yes
+CloseApplicationsFilter=*.exe,*.dll,*.pyd
 Compression=lzma2/fast
-SolidCompression=yes
+LZMAUseSeparateProcess=yes
+SolidCompression=no
 WizardStyle=modern
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
@@ -102,3 +103,24 @@ Filename: "{app}\{#MyAppExeName}"; WorkingDir: "{app}"; Description: "Mở phầ
 
 [UninstallDelete]
 Type: files; Name: "{app}\.server_port"
+
+[Code]
+procedure StopRunningApp();
+var
+  ResultCode: Integer;
+begin
+  Exec(ExpandConstant('{sys}\taskkill.exe'), '/F /T /IM {#MyAppExeName}', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+  Sleep(400);
+end;
+
+function PrepareToInstall(var NeedsRestart: Boolean): String;
+begin
+  StopRunningApp();
+  Result := '';
+end;
+
+function InitializeUninstall(): Boolean;
+begin
+  StopRunningApp();
+  Result := True;
+end;

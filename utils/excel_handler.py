@@ -6,7 +6,6 @@ import unicodedata
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
-import openpyxl
 import pandas as pd
 
 from config.constants import NUMERIC_COLUMNS, REQUIRED_COLUMNS, STRING_COLUMNS
@@ -76,6 +75,8 @@ def list_excel_sheets(uploaded_file, file_name: str = "") -> Tuple[List[str], st
     src = io.BytesIO(uploaded_file) if isinstance(uploaded_file, (bytes, bytearray)) else uploaded_file
     if hasattr(src, "seek"):
         src.seek(0)
+
+    import openpyxl
 
     wb = openpyxl.load_workbook(src, read_only=True, data_only=True)
     try:

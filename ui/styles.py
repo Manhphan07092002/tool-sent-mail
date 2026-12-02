@@ -188,9 +188,13 @@ def inject_corporate_theme() -> None:
     }
     .tl-sub {
         font-size: 12.6px;
-        color: #64748b;
+        color: #475569;
         margin: 0 !important;
         line-height: 1.45;
+    }
+    .tl-sub i.fi {
+        color: #1e293b;
+        font-size: 14px;
     }
     .tl-badges {
         display: flex;

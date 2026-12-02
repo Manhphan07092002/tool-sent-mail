@@ -7,7 +7,7 @@ import streamlit as st
 import streamlit.components.v1 as components
 
 import config.constants as constants
-from ui.cache import run_broadcast_with_progress
+from ui.cache import cached_known_contacts, db_cache_sig, run_broadcast_with_progress
 from ui.components.directory_table import render_modern_directory
 from ui.dialogs import open_confirm_broadcast_dialog, open_contact_form_dialog
 from ui.icons import fi, sec_heading
@@ -30,7 +30,7 @@ def _select_recipients(ctx: PayrollContext) -> tuple[str, list[dict], list[str]]
             key="bc_scope_radio",
         )
 
-        dir_df = history_store.list_known_contacts()
+        dir_df = cached_known_contacts(db_cache_sig(), int(st.session_state.get("dir_rev", 0)))
         tab1_recs = (
             ctx.working_df[["EmployeeNumber", "Name", "Department", "Email"]].to_dict("records")
             if (ctx.loaded_valid and not ctx.working_df.empty)
@@ -195,8 +195,9 @@ def _render_broadcast_results(comp_disp: str) -> None:
                 st.rerun()
 
 
+@st.fragment
 def render_broadcast_tab(ctx: PayrollContext) -> None:
-    """Render Tab 2 (Custom Bulk Email Announcement)."""
+    """Render Tab 2 (Custom Bulk Email Announcement) isolated in a fragment for instant UI updates."""
     comp_disp = st.session_state.company_name or constants.DEFAULT_COMPANY_NAME
     bc_scope, selected_recipients, _ = _select_recipients(ctx)
 

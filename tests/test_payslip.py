@@ -1212,18 +1212,31 @@ class LauncherLifecycleTests(unittest.TestCase):
             self.assertTrue(log_file.is_file())
             self.assertIn("silent-mode-check", log_file.read_text(encoding="utf-8"))
 
-    def test_open_when_ready_waits_for_edge_and_shuts_down(self):
+    def test_open_when_ready_survives_edge_relaunch_and_waits_for_sessions(self):
         import launcher
 
         with tempfile.TemporaryDirectory() as tmpdir:
             port_file = Path(tmpdir) / ".server_port"
             port_file.write_text("8512", encoding="utf-8")
             fake_proc = MagicMock()
+            # Simulate: waiting for browser -> connected -> brief F5 refresh (0) -> reconnected (1) -> closed (0, 0, 0)
+            session_counts = iter([0, 1, 0, 1, 0, 0, 0])
 
+            orig_wait = launcher._wait_for_ui_close
             with (
                 patch.object(launcher, "_is_streamlit_alive", return_value=True),
                 patch.object(launcher, "_find_edge_executable", return_value=r"C:\Edge\msedge.exe"),
                 patch.object(launcher.subprocess, "Popen", return_value=fake_proc) as popen_mock,
+                patch.object(launcher, "_active_session_count", side_effect=lambda: next(session_counts, 0)),
+                patch.object(
+                    launcher,
+                    "_wait_for_ui_close",
+                    wraps=lambda: orig_wait(
+                        connect_timeout_sec=1.0,
+                        disconnect_grace_sec=0.02,
+                        poll_interval_sec=0.01,
+                    ),
+                ) as wait_mock,
                 patch.object(launcher, "_shutdown_server") as shutdown_mock,
             ):
                 launcher._open_when_ready(8512, True, port_file, auto_exit=True)
@@ -1233,13 +1246,30 @@ class LauncherLifecycleTests(unittest.TestCase):
             self.assertIn("--app=http://127.0.0.1:8512", popen_args)
             self.assertTrue(any(arg.startswith("--user-data-dir=") for arg in popen_args))
             self.assertIn("--disable-background-mode", popen_args)
-            fake_proc.wait.assert_called_once()
+            fake_proc.wait.assert_not_called()
+            wait_mock.assert_called_once()
             shutdown_mock.assert_called_once_with(port_file, 8512)
 
             launcher._cleanup_port_file(port_file, 9999)
             self.assertTrue(port_file.is_file())
             launcher._cleanup_port_file(port_file, 8512)
             self.assertFalse(port_file.exists())
+
+    def test_launcher_keeps_heavy_imports_lazy_for_fast_startup(self):
+        import subprocess
+        import sys
+
+        out = subprocess.check_output(
+            [
+                sys.executable,
+                "-c",
+                "import sys, launcher; "
+                "heavy = [m for m in ('streamlit', 'pandas', 'pyarrow', 'openpyxl', 'reportlab', 'PIL') if m in sys.modules]; "
+                "print(','.join(heavy))",
+            ],
+            text=True,
+        ).strip()
+        self.assertEqual(out, "")
 
 
 if __name__ == "__main__":
