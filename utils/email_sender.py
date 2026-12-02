@@ -1,11 +1,17 @@
 """Email sending functionality for payslips (RFC 5322 & external-deliverability compliant)."""
 
 import html
+import mimetypes
+import re
 import smtplib
+import time
 from email.message import EmailMessage
 from email.utils import formataddr, formatdate, make_msgid
 from pathlib import Path
-from typing import Optional, Tuple
+from typing import Callable, Optional, Sequence, Tuple
+
+from utils.history_store import record_sent
+from utils.pdf_generator import create_payslip_pdf, generate_pdf_password
 
 
 def open_smtp(
@@ -84,6 +90,46 @@ class EmailSender:
                 pass
             self.smtp = None
 
+    def _create_message(self, *, to_email: str, subject: str) -> EmailMessage:
+        clean_subj = re.sub(r"[\r\n]+", " ", str(subject or "")).strip()
+        clean_sender = re.sub(r"[\r\n]+", " ", str(self.sender_name or "")).strip() or "Phòng HCNS"
+        clean_to = re.sub(r"[\r\n]+", "", str(to_email or "")).strip()
+        msg = EmailMessage()
+        msg["Subject"] = clean_subj
+        msg["From"] = formataddr((clean_sender, self.from_address))
+        msg["To"] = clean_to
+        msg["Reply-To"] = self.from_address
+        msg["Date"] = formatdate(localtime=True)
+        msg["Message-ID"] = make_msgid(domain=self.sender_domain)
+        return msg
+
+    @staticmethod
+    def _build_html_shell(
+        *,
+        header_title: str,
+        eyebrow: str,
+        inner_html: str,
+        top_banner_html: str = "",
+        footer_note: str = "Email được phát hành tự động từ Hệ thống Quản trị nội bộ.",
+    ) -> str:
+        return (
+            '<!DOCTYPE html><html><body style="margin:0;padding:20px 12px;background:#f1f5f9;'
+            'font-family:Arial,Helvetica,sans-serif;font-size:14px;color:#1f2937;line-height:1.6;">'
+            '<table role="presentation" cellpadding="0" cellspacing="0" width="100%" '
+            'style="max-width:620px;margin:0 auto;background:#ffffff;border:1px solid #e2e8f0;border-radius:10px;overflow:hidden;">'
+            '<tr><td style="height:5px;background:#ea580c;font-size:0;line-height:0;">&nbsp;</td></tr>'
+            f'<tr><td>{top_banner_html}'
+            '<div style="padding:22px 24px 14px 24px;border-bottom:1px solid #f1f5f9;">'
+            f'<div style="font-size:11.5px;font-weight:700;text-transform:uppercase;letter-spacing:0.06em;color:#ea580c;">{html.escape(eyebrow)}</div>'
+            f'<div style="font-size:18px;font-weight:700;color:#0f172a;margin-top:4px;">{html.escape(header_title)}</div>'
+            '</div>'
+            f'<div style="padding:20px 24px;">{inner_html}</div>'
+            '<div style="padding:10px 24px;background:#f8fafc;border-top:1px solid #e2e8f0;font-size:11.5px;color:#64748b;">'
+            f'{html.escape(footer_note)}'
+            '</div>'
+            '</td></tr></table></body></html>'
+        )
+
     def _send_with_retry(self, msg: EmailMessage, to_email: str) -> dict:
         try:
             return self.smtp.send_message(msg, from_addr=self.from_address, to_addrs=[to_email])
@@ -93,92 +139,12 @@ class EmailSender:
                 raise smtplib.SMTPServerDisconnected(err)
             return self.smtp.send_message(msg, from_addr=self.from_address, to_addrs=[to_email])
 
-    def send_payslip(
-        self,
-        row,
-        pdf_path: str,
-        pdf_password: Optional[str] = None,
-        to_override: Optional[str] = None,
-        is_test: bool = False,
-    ) -> Tuple[bool, str, bool]:
-        """
-        Send payslip email with RFC 5322 headers, multipart HTML+text body, and PDF attachment.
-
-        Returns:
-            Tuple[bool, str, bool]: (success, message, quota_exceeded)
-        """
+    def _deliver_message(self, msg: EmailMessage, to_email: str) -> Tuple[bool, str, bool]:
         try:
-            if not Path(pdf_path).exists():
-                return False, f"Không tìm thấy file PDF: {pdf_path}", False
-
-            if not self.smtp:
-                return False, "Chưa kết nối tới máy chủ SMTP", False
-
-            to_email = (to_override or row["Email"]).strip()
-            name = str(row["Name"]).strip()
-            period = str(row["PayrollPeriod"]).strip()
-            clean_pwd = str(pdf_password).strip() if pdf_password else ""
-
-            suffix = " (Bản kiểm tra)" if is_test else ""
-            msg = EmailMessage()
-            msg["Subject"] = f"Phiếu lương kỳ {period} - {name}{suffix}"
-            msg["From"] = formataddr((self.sender_name, self.from_address))
-            msg["To"] = to_email
-            msg["Reply-To"] = self.from_address
-            msg["Date"] = formatdate(localtime=True)
-            msg["Message-ID"] = make_msgid(domain=self.sender_domain)
-
-            pwd_text = (
-                f"Mật khẩu mở file PDF đính kèm của bạn là: {clean_pwd}\n\n"
-                if clean_pwd else ""
-            )
-            plain_body = (
-                f"Kính gửi {name},\n\n"
-                f"Phòng Hành chính Nhân sự gửi bạn phiếu lương kỳ {period} trong file PDF đính kèm.\n\n"
-                f"{pwd_text}"
-                "Vui lòng kiểm tra kỹ thông tin; nếu có thắc mắc hoặc sai sót, hãy phản hồi lại email này "
-                "hoặc liên hệ Phòng Hành chính Nhân sự.\n\n"
-                "Trân trọng,\n"
-                f"{self.sender_name}"
-            )
-            msg.set_content(plain_body)
-
-            esc_name = html.escape(name)
-            esc_period = html.escape(period)
-            esc_sender = html.escape(self.sender_name)
-            pwd_html = (
-                f'<p style="margin:12px 0;padding:10px 14px;background:#fff7ed;border-left:4px solid #ea680c;">'
-                f'Mật khẩu mở file PDF đính kèm: <strong style="font-family:monospace;font-size:15px;">{html.escape(clean_pwd)}</strong>'
-                f'</p>'
-                if clean_pwd else ""
-            )
-            html_body = (
-                '<!DOCTYPE html><html><body style="font-family:Arial,sans-serif;font-size:14px;color:#1f2937;line-height:1.6;">'
-                f'<p>Kính gửi <strong>{esc_name}</strong>,</p>'
-                f'<p>Phòng Hành chính Nhân sự gửi bạn phiếu lương kỳ <strong>{esc_period}</strong> trong file PDF đính kèm.</p>'
-                f'{pwd_html}'
-                '<p>Vui lòng kiểm tra kỹ thông tin; nếu có thắc mắc hoặc sai sót, hãy phản hồi lại email này '
-                'hoặc liên hệ Phòng Hành chính Nhân sự.</p>'
-                f'<p>Trân trọng,<br><strong>{esc_sender}</strong></p>'
-                '</body></html>'
-            )
-            msg.add_alternative(html_body, subtype="html")
-
-            with open(pdf_path, "rb") as f:
-                pdf_data = f.read()
-
-            msg.add_attachment(
-                pdf_data,
-                maintype="application",
-                subtype="pdf",
-                filename=Path(pdf_path).name,
-            )
-
             refused = self._send_with_retry(msg, to_email)
             if refused:
                 return False, f"Máy chủ từ chối người nhận {to_email}: {refused}", False
             return True, f"Đã gửi tới {to_email}", False
-
         except smtplib.SMTPSenderRefused as e:
             error_msg = str(e).lower()
             if "quota" in error_msg or "limit" in error_msg or "554" in str(e) or "450" in str(e):
@@ -188,3 +154,450 @@ class EmailSender:
             return False, f"Lỗi SMTP: {str(e)}", False
         except Exception as e:
             return False, f"Lỗi: {str(e)}", False
+
+    def send_payslip(
+        self,
+        row,
+        pdf_path: str,
+        pdf_password: Optional[str] = None,
+        to_override: Optional[str] = None,
+        is_test: bool = False,
+        custom_note: str = "",
+    ) -> Tuple[bool, str, bool]:
+        """
+        Send payslip email with RFC 5322 headers, multipart HTML+text body, and PDF attachment.
+
+        Returns:
+            Tuple[bool, str, bool]: (success, message, quota_exceeded)
+        """
+        if not Path(pdf_path).exists():
+            return False, f"Không tìm thấy file PDF: {pdf_path}", False
+
+        if not self.smtp:
+            return False, "Chưa kết nối tới máy chủ SMTP", False
+
+        to_email = (to_override or row["Email"]).strip()
+        name = str(row["Name"]).strip()
+        period = str(row["PayrollPeriod"]).strip()
+        emp_no = str(row.get("EmployeeNumber", "") or "").strip()
+        dept = str(row.get("Department", "") or "").strip()
+        pos = str(row.get("Position", "") or "").strip()
+        dept_pos = f"{dept} — {pos}" if (dept and pos) else (dept or pos)
+        clean_pwd = str(pdf_password).strip() if pdf_password else ""
+
+        suffix = " (Bản kiểm tra)" if is_test else ""
+        msg = self._create_message(
+            to_email=to_email,
+            subject=f"Phiếu lương kỳ {period} - {name}{suffix}",
+        )
+
+        clean_note = str(custom_note or "").strip()
+        note_text = f"Thông báo: {clean_note}\n\n" if clean_note else ""
+        pwd_text = (
+            f"Mật khẩu mở file PDF đính kèm của bạn là: {clean_pwd}\n"
+            "(Nhập mật khẩu này khi mở file trên máy tính hoặc điện thoại).\n\n"
+            if clean_pwd else ""
+        )
+        emp_line_txt = f"Mã nhân viên: {emp_no}\n" if emp_no else ""
+        dept_line_txt = f"Bộ phận / Chức vụ: {dept_pos}\n" if dept_pos else ""
+        plain_body = (
+            f"Kính gửi {name},\n\n"
+            f"Phòng Hành chính Nhân sự gửi bạn phiếu lương kỳ {period} trong file PDF đính kèm.\n\n"
+            f"{emp_line_txt}"
+            f"{dept_line_txt}"
+            f"Kỳ thanh toán: {period}\n\n"
+            f"{pwd_text}"
+            f"{note_text}"
+            "Vui lòng kiểm tra kỹ thông tin; nếu có thắc mắc hoặc sai sót, hãy phản hồi lại email này "
+            "hoặc liên hệ Phòng Hành chính Nhân sự.\n\n"
+            "Trân trọng,\n"
+            f"{self.sender_name}"
+        )
+        msg.set_content(plain_body)
+
+        esc_name = html.escape(name)
+        esc_period = html.escape(period)
+        esc_sender = html.escape(self.sender_name)
+        esc_reply = html.escape(self.from_address)
+        test_banner_html = (
+            '<div style="background:#fef3c7;color:#92400e;padding:8px 20px;font-size:12.5px;'
+            'font-weight:600;border-bottom:1px solid #fde68a;">'
+            'BẢN KIỂM TRA NỘI BỘ — Email này được gửi tới địa chỉ nhận thử nghiệm.'
+            '</div>'
+            if is_test else ""
+        )
+        meta_rows_html = ""
+        if emp_no:
+            meta_rows_html += (
+                f'<tr><td style="padding:5px 0;color:#64748b;width:140px;">Mã nhân viên:</td>'
+                f'<td style="padding:5px 0;color:#0f172a;font-weight:600;">{html.escape(emp_no)}</td></tr>'
+            )
+        if dept_pos:
+            meta_rows_html += (
+                f'<tr><td style="padding:5px 0;color:#64748b;width:140px;">Bộ phận / Chức vụ:</td>'
+                f'<td style="padding:5px 0;color:#0f172a;font-weight:600;">{html.escape(dept_pos)}</td></tr>'
+            )
+        meta_rows_html += (
+            f'<tr><td style="padding:5px 0;color:#64748b;width:140px;">Kỳ thanh toán:</td>'
+            f'<td style="padding:5px 0;color:#ea580c;font-weight:700;">{esc_period}</td></tr>'
+        )
+
+        pwd_html = (
+            '<div style="margin:16px 0;padding:12px 16px;background:#fff7ed;border:1px solid #fed7aa;'
+            'border-left:4px solid #ea580c;border-radius:6px;">'
+            '<div style="font-size:13px;color:#9a3412;margin-bottom:4px;">🔒 <strong>Mật khẩu mở file PDF đính kèm:</strong></div>'
+            f'<div style="font-family:Consolas,Monaco,monospace;font-size:18px;font-weight:700;'
+            f'letter-spacing:2px;color:#0f172a;">{html.escape(clean_pwd)}</div>'
+            '<div style="font-size:12px;color:#64748b;margin-top:4px;">'
+            'Lưu ý: Nhập đúng chữ IN HOA và chữ số khi mở file trên điện thoại hoặc máy tính.'
+            '</div></div>'
+            if clean_pwd else ""
+        )
+        note_html = (
+            '<div style="margin:16px 0;padding:12px 16px;background:#f8fafc;border:1px solid #e2e8f0;'
+            'border-left:4px solid #334155;border-radius:6px;color:#1e293b;font-size:13.5px;">'
+            '<div style="font-weight:700;margin-bottom:4px;">📌 Thông báo từ Phòng HCNS:</div>'
+            f'{html.escape(clean_note).replace(chr(10), "<br>")}'
+            '</div>'
+            if clean_note else ""
+        )
+        inner_html = (
+            f'<p style="margin:0 0 12px 0;">Kính gửi <strong>{esc_name}</strong>,</p>'
+            f'<p style="margin:0 0 14px 0;">Phòng Hành chính Nhân sự trân trọng gửi bạn phiếu thanh toán lương kỳ <strong>{esc_period}</strong> trong file PDF đính kèm.</p>'
+            '<table role="presentation" cellpadding="0" cellspacing="0" width="100%" '
+            'style="background:#f8fafc;border:1px solid #e2e8f0;border-radius:6px;padding:10px 14px;font-size:13.5px;margin-bottom:14px;">'
+            f'{meta_rows_html}</table>'
+            f'{pwd_html}'
+            f'{note_html}'
+            '<p style="margin:14px 0 0 0;font-size:13.5px;color:#334155;">'
+            'Vui lòng kiểm tra kỹ thông tin chi tiết trên phiếu lương. Thông tin tiền lương mang tính bảo mật cá nhân; '
+            f'nếu có thắc mắc hoặc cần đối soát, vui lòng phản hồi trực tiếp email này (<a href="mailto:{esc_reply}" style="color:#ea580c;text-decoration:none;">{esc_reply}</a>) '
+            'hoặc liên hệ Phòng Hành chính Nhân sự.</p>'
+            '<p style="margin:18px 0 0 0;">Trân trọng,<br>'
+            f'<strong style="color:#0f172a;">{esc_sender}</strong></p>'
+        )
+        html_body = self._build_html_shell(
+            header_title=f"Thông báo Phiếu lương — {period}",
+            eyebrow=self.sender_name,
+            inner_html=inner_html,
+            top_banner_html=test_banner_html,
+            footer_note="Email được phát hành tự động từ Hệ thống Quản trị Phiếu lương nội bộ.",
+        )
+        msg.add_alternative(html_body, subtype="html")
+
+        with open(pdf_path, "rb") as f:
+            pdf_data = f.read()
+        msg.add_attachment(
+            pdf_data,
+            maintype="application",
+            subtype="pdf",
+            filename=Path(pdf_path).name,
+        )
+        return self._deliver_message(msg, to_email)
+
+    def send_custom_email(
+        self,
+        *,
+        to_email: str,
+        recipient_name: str = "",
+        subject: str,
+        header_title: str,
+        body_text: str,
+        attachments: Optional[Sequence[Tuple[str, bytes]]] = None,
+    ) -> Tuple[bool, str, bool]:
+        """Send a custom announcement email with configurable header, body, and optional attachments."""
+        if not self.smtp:
+            return False, "Chưa kết nối tới máy chủ SMTP", False
+
+        clean_mail = str(to_email or "").strip()
+        if not clean_mail:
+            return False, "Thiếu địa chỉ email người nhận", False
+
+        display_name = str(recipient_name or "").strip() or clean_mail.split("@")[0]
+        final_subject, final_header, final_body, html_body = render_custom_email_content(
+            recipient_name=display_name,
+            recipient_email=clean_mail,
+            sender_name=self.sender_name,
+            reply_to=self.from_address,
+            subject=subject,
+            header_title=header_title,
+            body_text=body_text,
+        )
+
+        msg = self._create_message(to_email=clean_mail, subject=final_subject)
+        plain_full = (
+            f"{final_header}\n{'=' * min(48, max(12, len(final_header)))}\n\n"
+            f"{final_body}\n\n"
+            f"Trân trọng,\n{self.sender_name}"
+        )
+        msg.set_content(plain_full)
+        msg.add_alternative(html_body, subtype="html")
+
+        for att_name, att_bytes in attachments or ():
+            if not att_name or att_bytes is None:
+                continue
+            ctype, _ = mimetypes.guess_type(att_name)
+            maintype, subtype = (ctype.split("/", 1) if ctype and "/" in ctype else ("application", "octet-stream"))
+            msg.add_attachment(att_bytes, maintype=maintype, subtype=subtype, filename=Path(att_name).name)
+
+        return self._deliver_message(msg, clean_mail)
+
+
+def run_payslip_batch(
+    target_df,
+    *,
+    dry_run: bool,
+    use_random_password: bool,
+    custom_note: str,
+    send_delay_sec: float,
+    pdf_output_dir: str,
+    company_config: dict,
+    logo_path: Optional[str] = None,
+    email_sender: Optional[EmailSender] = None,
+    db_path: Optional[Path] = None,
+    on_progress: Optional[Callable[[int, int, str], None]] = None,
+):
+    """Run bulk/retry PDF generation and email sending, preserving all unsent rows on quota limit."""
+    results = []
+    quota_exceeded = False
+    total = len(target_df)
+    logo_ok = str(logo_path) if (logo_path and Path(logo_path).is_file()) else None
+
+    if not dry_run and email_sender is not None:
+        ok, msg = email_sender.connect()
+        if not ok:
+            return None, False, f"Không kết nối được tới máy chủ SMTP: {msg}"
+
+    def _safe_record(row_item, pwd_val: Optional[str], *, mode: str, status_val: str, detail_val: str) -> str:
+        try:
+            record_sent(
+                payroll_period=row_item["PayrollPeriod"],
+                emp_no=row_item["EmployeeNumber"],
+                name=row_item["Name"],
+                email=row_item["Email"],
+                net_pay=float(row_item["NetPay"]),
+                pdf_password=pwd_val or "",
+                db_path=db_path,
+                dispatch_mode=mode,
+                status=status_val,
+                detail=detail_val,
+            )
+            return ""
+        except Exception as db_err:
+            return f" (⚠️ Lỗi ghi CSDL: {db_err})"
+
+    try:
+        for step_i, (orig_idx, row) in enumerate(target_df.iterrows()):
+            try:
+                if on_progress:
+                    on_progress(step_i + 1, total, str(row.get("Name", "")))
+
+                row_pwd = str(row.get("PDFPassword", "")).strip()
+                pdf_password = row_pwd or (generate_pdf_password(6) if use_random_password else None)
+
+                pdf_path = create_payslip_pdf(
+                    row,
+                    output_dir=pdf_output_dir,
+                    logo_path=logo_ok,
+                    company_config=company_config,
+                    pdf_password=pdf_password,
+                )
+
+                if not dry_run and email_sender is not None:
+                    success, message, quota_exceeded = email_sender.send_payslip(
+                        row,
+                        pdf_path,
+                        pdf_password=pdf_password,
+                        custom_note=custom_note,
+                    )
+                    if quota_exceeded:
+                        q_msg = "Đã chạm giới hạn gửi email của máy chủ - chưa gửi"
+                        db_warn = _safe_record(row, pdf_password, mode="live", status_val="Vượt hạn mức", detail_val=q_msg)
+                        results.append({
+                            "_row_idx": orig_idx,
+                            "Employee": row["Name"],
+                            "Email": row["Email"],
+                            "PDFPassword": pdf_password or "",
+                            "Status": "Vượt hạn mức",
+                            "Message": q_msg + db_warn,
+                            "PDF": pdf_path,
+                        })
+                        for rem_idx, rem_row in target_df.iloc[step_i + 1:].iterrows():
+                            results.append({
+                                "_row_idx": rem_idx,
+                                "Employee": rem_row.get("Name", "Không rõ"),
+                                "Email": rem_row.get("Email", "Không rõ"),
+                                "PDFPassword": "",
+                                "Status": "Vượt hạn mức",
+                                "Message": "Chưa gửi do máy chủ đã chạm hạn mức ở dòng trước",
+                                "PDF": None,
+                            })
+                        break
+
+                    status_label = "Đã gửi" if success else "Thất bại"
+                    db_warn = _safe_record(row, pdf_password, mode="live", status_val=status_label, detail_val=message)
+                    results.append({
+                        "_row_idx": orig_idx,
+                        "Employee": row["Name"],
+                        "Email": row["Email"],
+                        "PDFPassword": pdf_password or "",
+                        "Status": status_label,
+                        "Message": message + db_warn,
+                        "PDF": pdf_path,
+                    })
+
+                    if step_i < total - 1 and send_delay_sec > 0:
+                        time.sleep(send_delay_sec)
+                else:
+                    db_warn = _safe_record(
+                        row, pdf_password, mode="dry_run", status_val="Đã tạo PDF", detail_val=f"Lưu tại: {pdf_path}"
+                    )
+                    results.append({
+                        "_row_idx": orig_idx,
+                        "Employee": row["Name"],
+                        "Email": row["Email"],
+                        "PDFPassword": pdf_password or "",
+                        "Status": "Đã tạo PDF",
+                        "Message": "Đã tạo file PDF (chế độ chạy thử)" + db_warn,
+                        "PDF": pdf_path,
+                    })
+
+            except Exception as e:
+                results.append({
+                    "_row_idx": orig_idx,
+                    "Employee": row.get("Name", "Không rõ"),
+                    "Email": row.get("Email", "Không rõ"),
+                    "PDFPassword": "",
+                    "Status": "Lỗi",
+                    "Message": str(e),
+                    "PDF": None,
+                })
+    finally:
+        if not dry_run and email_sender is not None:
+            email_sender.disconnect()
+
+    return results, quota_exceeded, ""
+
+
+def _interpolate_tokens(template: str, name: str, email: str) -> str:
+    return (
+        str(template or "")
+        .replace("{name}", name)
+        .replace("{NAME}", name)
+        .replace("{email}", email)
+    )
+
+
+def render_custom_email_content(
+    *,
+    recipient_name: str,
+    recipient_email: str,
+    sender_name: str,
+    reply_to: str,
+    subject: str,
+    header_title: str,
+    body_text: str,
+) -> Tuple[str, str, str, str]:
+    """Interpolate {name}/{email} tokens and build escaped corporate HTML for custom emails."""
+    final_subject = _interpolate_tokens(subject, recipient_name, recipient_email).strip() or "Thông báo từ Phòng HCNS"
+    final_header = _interpolate_tokens(header_title, recipient_name, recipient_email).strip() or final_subject
+    final_body = _interpolate_tokens(body_text, recipient_name, recipient_email).strip()
+
+    esc_body = html.escape(final_body).replace("\r\n", "\n").replace("\n", "<br>")
+    esc_sender = html.escape(sender_name or "Phòng HCNS")
+    esc_reply = html.escape(reply_to or "")
+    reply_line = (
+        f'<p style="margin:18px 0 0 0;font-size:12.5px;color:#64748b;">'
+        f'Mọi phản hồi xin vui lòng trả lời trực tiếp email này (<a href="mailto:{esc_reply}" style="color:#ea580c;text-decoration:none;">{esc_reply}</a>).</p>'
+        if esc_reply else ""
+    )
+    inner_html = (
+        f'<div style="font-size:14.5px;color:#1e293b;line-height:1.7;">{esc_body}</div>'
+        f'{reply_line}'
+        f'<p style="margin:18px 0 0 0;">Trân trọng,<br><strong style="color:#0f172a;">{esc_sender}</strong></p>'
+    )
+    html_body = EmailSender._build_html_shell(
+        header_title=final_header,
+        eyebrow=sender_name or "Phòng HCNS",
+        inner_html=inner_html,
+        footer_note="Thông báo nội bộ — Phát hành từ Hệ thống Email Trần Lê.",
+    )
+    return final_subject, final_header, final_body, html_body
+
+
+def run_custom_email_batch(
+    recipients: Sequence[dict],
+    *,
+    subject: str,
+    header_title: str,
+    body_text: str,
+    attachments: Optional[Sequence[Tuple[str, bytes]]] = None,
+    send_delay_sec: float = 0.5,
+    email_sender: EmailSender,
+    on_progress: Optional[Callable[[int, int, str], None]] = None,
+):
+    """Send a custom bulk announcement to 1, many, or all company recipients."""
+    ok, msg = email_sender.connect()
+    if not ok:
+        return None, False, f"Không kết nối được tới máy chủ SMTP: {msg}"
+
+    results = []
+    quota_exceeded = False
+    items = list(recipients)
+    total = len(items)
+    try:
+        for step_i, rec in enumerate(items):
+            r_idx = rec.get("_row_idx", step_i)
+            r_name = str(rec.get("Name", "") or "").strip() or str(rec.get("Email", "")).split("@")[0]
+            r_mail = str(rec.get("Email", "") or "").strip()
+            try:
+                if on_progress:
+                    on_progress(step_i + 1, total, r_name)
+
+                success, detail, quota_exceeded = email_sender.send_custom_email(
+                    to_email=r_mail,
+                    recipient_name=r_name,
+                    subject=subject,
+                    header_title=header_title,
+                    body_text=body_text,
+                    attachments=attachments,
+                )
+                if quota_exceeded:
+                    results.append({
+                        "_row_idx": r_idx,
+                        "Name": r_name,
+                        "Email": r_mail,
+                        "Status": "Vượt hạn mức",
+                        "Message": "Đã chạm giới hạn gửi email của máy chủ - chưa gửi",
+                    })
+                    for rem in items[step_i + 1:]:
+                        results.append({
+                            "_row_idx": rem.get("_row_idx", -1),
+                            "Name": str(rem.get("Name", "") or "Không rõ"),
+                            "Email": str(rem.get("Email", "") or ""),
+                            "Status": "Vượt hạn mức",
+                            "Message": "Chưa gửi do máy chủ đã chạm hạn mức ở dòng trước",
+                        })
+                    break
+
+                results.append({
+                    "_row_idx": r_idx,
+                    "Name": r_name,
+                    "Email": r_mail,
+                    "Status": "Đã gửi" if success else "Thất bại",
+                    "Message": detail,
+                })
+                if step_i < total - 1 and send_delay_sec > 0:
+                    time.sleep(send_delay_sec)
+            except Exception as e:
+                results.append({
+                    "_row_idx": r_idx,
+                    "Name": r_name,
+                    "Email": r_mail,
+                    "Status": "Lỗi",
+                    "Message": str(e),
+                })
+    finally:
+        email_sender.disconnect()
+
+    return results, quota_exceeded, ""

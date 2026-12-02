@@ -4,9 +4,12 @@ __pycache__/
 *$py.class
 *.so
 .Python
+.venv/
 venv/
 env/
 ENV/
+build/
+dist/
 *.egg-info/
 
 # Streamlit
@@ -21,6 +24,8 @@ ENV/
 !templates/payroll_template.xlsx
 payslips/
 *.pdf
+*.db
+*.sqlite*
 
 # Config files with credentials - exclude user configs but keep template
 company_config.json
@@ -38,5 +43,6 @@ company_config.json
 Thumbs.db
 
 # Temp
+.server_port
 temp/
 tmp/

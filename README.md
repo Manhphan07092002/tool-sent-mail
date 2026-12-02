@@ -1,238 +1,97 @@
-# Payslip Automation System
+# Hệ thống Tự động Xuất & Phát hành Phiếu lương — Trần Lê
 
-A Streamlit web application that automatically generates professional payslip PDFs and sends them to employees via email.
+Ứng dụng quản trị nội bộ dành cho **Phòng Hành chính Nhân sự & Kế toán** (Công ty Cổ phần Thiết bị Điện Trần Lê), tự động đọc bảng lương Excel nhiều dòng tiêu đề, đối soát sai lệch kế toán, kết xuất phiếu lương PDF khóa mật khẩu 128-bit, tổng hợp quỹ lương trình Ban Giám Đốc và phát hành email hàng loạt an toàn.
 
-## Preview
-<img width="1908" height="955" alt="image" src="https://github.com/user-attachments/assets/f1a8a6e2-4371-4cdf-b392-2cb5b8fb7c9d" />
+---
 
-## Features
+## 1. Tính năng nổi bật
 
-- 📤 Upload Excel payroll data via drag-and-drop or file picker
-- 👀 Preview employee data before processing
-- 🏢 Fully configurable company details (name, logo, footer text)
-- 📧 SMTP email configuration with Gmail App Password support
-- 🧪 Dry-run mode to test PDF generation without sending emails
-- 📊 Real-time progress tracking during processing
-- 📥 Download all generated PDFs as ZIP
-- 📄 Export results as CSV
+- **Đọc trực tiếp Workbook Excel đa Sheet của Kế toán:** Tự động nhận diện sheet bảng lương tháng, ghép tiêu đề gộp 2 tầng, chuẩn hóa bảng mã Unicode `NFC`/`NFD`, tách tên Bộ phận/Văn phòng từ dòng La Mã (`I.`, `II.`, ..., `VIII.`) và lọc bỏ dòng tổng cộng / vùng nháp.
+- **Đối soát bảng lương tự động (Smart Audit):** Tự động rà soát và gắn cờ cảnh báo không chặn đối với các dòng trùng `Mã NV`, lệch công thức `Tổng thu nhập - Khấu trừ ≠ Thực lĩnh`, `Số công chính > Ngày công chuẩn`, `Công chính = 0` nhưng có `Lương chính`, hoặc trích BHXH NLĐ lệch 10.5%.
+- **Phiếu lương PDF & Báo cáo BGĐ chuẩn doanh nghiệp:**
+  - Phiếu lương A4 ngang sắc nét, tự co giãn / cắt chữ theo độ rộng thực tế chống tràn cột, khóa mật khẩu 6 ký tự ngẫu nhiên riêng từng nhân sự.
+  - Hai mục *Hỗ trợ Trang phục* và *Hỗ trợ Ăn ca (đã gồm trong mục 1)* hiển thị cố định `0` để nhân sự dễ theo dõi.
+  - Xuất **Báo cáo Tổng hợp Quỹ lương theo Phòng ban** ở cả hai định dạng **PDF trình ký** và **Excel (`.xlsx`)**.
+- **Phát hành Email chuẩn RFC 5322 & An toàn vận hành:**
+  - Hỗ trợ cả `SMTPS/465` (SSL/TLS trực tiếp, ví dụ `mail.tranlecorp.com.vn`) lẫn `STARTTLS/587` (Gmail App Password).
+  - Giao diện thư HTML thương hiệu Trần Lê tương thích Outlook, Gmail, Webmail và điện thoại.
+  - Có chế độ gửi email thử nghiệm, hộp thoại xác nhận an toàn trước khi phát hành hàng loạt, nhịp nghỉ chống khóa IP và **nút gửi bù 1-click** cho riêng các dòng lỗi/chạm hạn mức.
+- **CSDL SQLite cục bộ (`payslip_history.db`) & Tra cứu Mật khẩu PDF:**
+  - Tự động khởi tạo file `payslip_history.db` ngay khi mở phần mềm (không cần cài đặt máy chủ CSDL ngoài).
+  - Lưu trữ đầy đủ mật khẩu PDF của **mọi hình thức tạo phiếu**: Gửi thật chính thức, Gửi email thử nghiệm và Xuất PDF chạy thử ra máy.
+  - Ghi nhận **Nhật ký Hoạt động Sử dụng** toàn diện: nạp bảng lương, phát hành mail (thành công/lỗi), gửi thử, xuất PDF chạy thử, tải báo cáo BGĐ, gỡ khóa gửi lại và thay đổi cấu hình/SMTP.
+  - Chống gửi trùng 2 lần trong cùng kỳ lương; khi gỡ khóa để gửi bản đính chính vẫn **bảo lưu mật khẩu PDF cũ** trong lịch sử; hỗ trợ sao lưu file `.db` 1-click.
 
-## Quick Start
+---
 
-### Prerequisites
+## 2. Khởi chạy nhanh
 
-- Python 3.8 or higher
-- Gmail account with App Password enabled (for sending emails)
+### Yêu cầu môi trường
+- Python `3.10+`
+- Cài đặt thư viện lần đầu:
+  ```bash
+  pip install -r requirements.txt
+  ```
 
-### Local Installation
+### Cách 1: Chạy 1-click trên Windows (Khuyên dùng cho HCNS)
+Nhấp đúp vào file **`Chay_Ung_Dung.bat`** tại thư mục dự án. Trình duyệt sẽ tự động mở địa chỉ nội bộ `http://127.0.0.1:8501`.
 
-1. **Clone or download this repository**
-
-2. **Install dependencies**
-   ```bash
-   pip install -r requirements.txt
-   ```
-
-3. **Run the application**
-   ```bash
-   streamlit run app.py
-   ```
-
-4. **Open your browser**
-   - The app will automatically open at `http://localhost:8501`
-
-## How to Use
-
-### Step 1: Download and Fill Config File
-
-1. In the sidebar, expand "📥 Download Templates"
-2. Click "📄 Company Config" to download `company_config.json`
-3. Open the file in a text editor and fill in **ALL** fields:
-   - **Company Details:**
-     - `company_name`: Your company's full name
-     - `footer_text`: Payslip disclaimer text
-     - `document_id`: Internal reference number (optional)
-     - `effectivity_date`: Format effective date (optional)
-   - **SMTP Credentials (via `.env` or `company_config.json`):**
-     - `smtp.host` / `SMTP_HOST`: SMTP host (e.g., `mail.tranlecorp.com.vn` or `smtp.gmail.com`)
-     - `smtp.port` / `SMTP_PORT`: SMTP port (`465` for SSL/TLS, `587` for STARTTLS)
-     - `smtp.secure` / `SMTP_SECURE`: `true` for implicit SSL (`465`), `false` for STARTTLS (`587`)
-     - `smtp.user` / `SMTP_USER`: SMTP login username
-     - `smtp.password` / `SMTP_PASSWORD`: SMTP password / App Password
-     - `smtp.from_address` / `SMTP_FROM_ADDRESS`: Sender `From` email address
-4. Save the file locally
-5. **IMPORTANT:** Keep this file secure - it contains your email password!
-
-#### How to Get Gmail App Password
-
-1. **Enable 2-Factor Authentication**
-   - Go to [Google Account Settings](https://myaccount.google.com/)
-   - Navigate to Security
-   - Enable 2-Step Verification
-
-2. **Generate App Password**
-   - In Security settings, search for "App passwords"
-   - Select "Mail" and your device
-   - Copy the 16-character password
-
-3. **Use in config file**
-   - Paste the app password in `smtp.password` field
-   - Spaces are ok (e.g., "xxxx xxxx xxxx xxxx")
-   - **Important:** Use the app password, NOT your regular Gmail password!
-
-### Step 2: Upload Config File
-
-1. In the sidebar, expand "⚙️ Settings"
-2. Click "Upload Config File"
-3. Select your filled `company_config.json`
-4. Wait for validation:
-   - ✅ Green checkmarks = Config loaded and SMTP validated
-   - ❌ Red error = Check your config file (especially SMTP credentials)
-
-### Step 3: Upload Company Logo (Optional)
-
-1. In the Settings section, find "Logo (optional)"
-2. Upload PNG/JPG file
-3. Logo will appear on all payslips
-
-### Step 4: Upload Payroll Excel File
-
-1. In the main area, click "Choose an Excel file" or drag & drop
-2. Download template from sidebar if you need sample format
-3. Wait for validation to complete
-
-### Step 5: Preview Employee Data
-
-- Review employee list and totals
-- Check that all data looks correct
-- Verify email addresses are valid
-
-### Step 6: Choose Processing Mode
-
-- **Normal Mode**: Generate PDFs and send emails
-- **Dry-Run Mode**: Generate PDFs only (for testing)
-
-### Step 7: Start Processing
-
-1. Click "🚀 Start Processing"
-2. Watch the progress bar
-3. Wait for completion message
-
-### Step 8: Download Results
-
-- Download results as CSV
-- Download all PDFs as ZIP file
-- Review any failures in the detailed results table
-
-## Excel / CSV File Format (Trần Lê Payroll Layout)
-
-Hệ thống hỗ trợ trực tiếp bảng lương nhiều dòng tiêu đề **BẢNG THANH TOÁN LƯƠNG CHO CBCNV** của **Công ty Cổ phần Thiết bị Điện Trần Lê** (`.xlsx`, `.csv`) mà **không cần chỉnh sửa tay**:
-
-- Tự động đọc thông tin tiêu đề đầu bảng: Tên công ty, địa chỉ, kỳ lương (`THÁNG 10/2026`, `THÁNG 11/2026`, ...), `Ngày công tiêu chuẩn` (`24.5`).
-- Tự động ghép tiêu đề 2 tầng (`Công trong tháng`, `Phụ cấp`, `Hỗ trợ`, `Giảm trừ NPT`, `Các khoản trích trừ vào lương NLĐ: BHXH 8% / BHYT 1.5% / BHTN 1% / Cộng`, `Thuế TNCN T...`, `Thực lĩnh Chuyển khoản`), chuẩn hóa bảng mã Unicode NFC/NFD và bỏ qua các vùng tính nháp so sánh bên phải.
-- Tự động tách tên bộ phận/văn phòng từ các dòng La Mã (`I.Ban giám đốc`, `II.Phòng kế toán`, ..., `VIII . VP HỒ CHÍ MINH`, `VIII . VP HÀ NỘI`), bỏ qua dòng tổng phòng ban, dòng `Tổng cộng` và phần chữ ký cuối bảng.
-- Tùy chọn thêm cột `PDFPassword` (hoặc `Mật khẩu PDF`) nếu muốn đặt mật khẩu riêng cho từng file PDF.
-
-### Download Template
-
-Click the "Download Template" button in the app to get a sample Excel file with the correct format.
-
-## Project Structure
-
+### Cách 2: Chạy bằng dòng lệnh
+```bash
+streamlit run app.py
 ```
+
+### Cách 3: Đóng gói thành phần mềm `.exe` độc lập (không cần cài Python trên máy HCNS)
+```powershell
+powershell -ExecutionPolicy Bypass -File .\build_exe.ps1
+```
+Sau khi đóng gói xong, thư mục chạy độc lập nằm tại `dist\PayslipAutomation\PayslipAutomation.exe`.
+
+---
+
+## 3. Cấu trúc 4 Không gian làm việc trên Giao diện
+
+1. **📤 Phát hành Phiếu lương:** Nạp file `.xlsx`/`.csv`, chọn Sheet tháng, xem thẻ tổng hợp KPI, lọc bộ phận / lọc dòng có lưu ý đối soát, duyệt ghi chú in lên PDF, gửi mail thử và phát hành hàng loạt.
+2. **👁️ Xem PDF & Báo cáo BGĐ:** Xem trực tiếp mặt phiếu PDF từng cá nhân ngay trên trình duyệt, tải nhanh gói `.zip` theo danh sách chọn, xem và tải Báo cáo Tổng hợp Quỹ lương (`.pdf` & `.xlsx`).
+3. **🕒 Nhật ký & Tra cứu Mật khẩu:** Tra cứu lại mật khẩu PDF các kỳ trước cho nhân viên quên mật khẩu, xuất biên bản phát hành lương (`.csv`) và gỡ khóa chống trùng khi cần phát hành bản lương điều chỉnh.
+4. **⚙️ Cấu hình Hệ thống:** Chỉnh sửa trực tiếp tên/địa chỉ công ty, chân trang PDF, mã biểu mẫu, cấu hình SMTP, logo thương hiệu và lưu trực tiếp vào `company_config.json` trên máy.
+
+---
+
+## 4. Cấu trúc Thư mục Dự án
+
+```text
 payslip-automation/
-├── app.py                      # Main Streamlit application
+├── app.py                      # Điều phối chính ứng dụng Streamlit (4 Tab nghiệp vụ)
+├── Chay_Ung_Dung.bat           # Bộ khởi chạy 1-click trên Windows
+├── ui/
+│   ├── styles.py               # Giao diện CSS doanh nghiệp, Hero banner & thẻ KPI
+│   └── dialogs.py              # Hộp thoại chọn thư mục & xác nhận trước khi gửi mail
 ├── utils/
-│   ├── pdf_generator.py        # PDF generation logic
-│   ├── email_sender.py         # Email sending functionality
-│   ├── validators.py           # Data validation functions
-│   └── excel_handler.py        # Excel file processing
+│   ├── excel_handler.py        # Bộ phân tích Excel đa Sheet & CSV chuẩn Trần Lê
+│   ├── validators.py           # Kiểm tra dữ liệu bắt buộc & đối soát cảnh báo kế toán
+│   ├── pdf_generator.py        # Kết xuất PDF phiếu lương, PDF & Excel tổng hợp BGĐ
+│   ├── email_sender.py         # Gửi email HTML/Text qua SMTPS/STARTTLS & xử lý lô
+│   └── history_store.py        # Sổ lịch sử SQLite, chống gửi trùng & tra cứu mật khẩu
 ├── config/
-│   └── constants.py            # Configuration constants
-├── assets/
-│   └── logo.png                # Company logo
+│   └── constants.py            # Cấu hình hằng số, đọc .env & lưu company_config.json
 ├── templates/
-│   ├── payroll_template.xlsx  # Sample Excel template
-│   └── company_config.json    # Company config template
-├── .streamlit/
-│   └── config.toml             # Streamlit configuration
-├── requirements.txt            # Python dependencies
-├── .gitignore                  # Git ignore rules
-└── README.md                   # This file
+│   ├── payroll_template.xlsx   # Bảng lương Excel mẫu chuẩn
+│   └── company_config.json     # Cấu hình JSON mẫu
+├── assets/
+│   ├── logo.png                # Logo Công ty Trần Lê
+│   └── favicon.png             # Biểu tượng trình duyệt
+└── tests/
+    └── test_payslip.py         # Bộ kiểm thử tự động (Unit & Integration Tests)
 ```
 
-## Security & Privacy
+---
 
-### Config File Security
+## 5. Bảo mật & Lưu ý Vận hành
 
-⚠️ **CRITICAL:** Your `company_config.json` file contains sensitive information:
-- Email credentials (SMTP password)
-- Company details
-
-**Best Practices:**
-- ✅ Store config file in a secure location on your computer
-- ✅ Use file permissions to restrict access (chmod 600 on Unix/Mac)
-- ✅ Back up config file to secure location
-
-### Data Handling
-
-- **Company config file is stored LOCALLY on your computer** - not uploaded to any server
-- **Each user uploads their own config** - no data is shared between users
-- Config and SMTP credentials are only stored in session (cleared on browser close)
-- Uploaded Excel files are processed in memory (not saved to disk)
-- Generated PDFs are stored in temporary directory (auto-cleaned)
-- No sensitive data is sent to external servers except:
-  - Email sending via your Gmail SMTP
-  - If deployed on Streamlit Cloud, files are processed on Streamlit's servers
-
-## Troubleshooting
-
-### "Authentication failed" error
-
-- Make sure you're using a Gmail App Password, not your regular password
-- Verify 2-Factor Authentication is enabled
-- Check that the email address is correct
-
-### "Missing required columns" error
-
-- Download the template file and compare with your Excel
-- Make sure column names match exactly (case-sensitive)
-- Check for extra spaces in column headers
-
-### "Invalid email format" error
-
-- Verify all email addresses in the Excel are valid
-- Remove any blank or invalid email entries
-- Check for typos in email addresses
-
-### PDFs not generating
-
-- Check that all required columns have data
-- Verify numeric columns (GrossIncome, NetPay) contain numbers
-- Make sure PayrollPeriod is filled for all employees
-
-### Emails not sending
-
-- Test SMTP connection first
-- Check your Gmail account for security alerts
-- Verify App Password is correct
-- Check that you haven't exceeded Gmail's sending limits (500 emails/day)
-
-## Support
-
-For issues or questions:
-1. Check the troubleshooting section above
-2. Review the Gmail App Password guide in the sidebar
-3. Download and review the template Excel file
-
-## License
-
-This project is provided as-is for payroll automation purposes.
-
-## Version History
-
-- **v1.0.0** (2025) - Initial release
-  - Excel upload and validation
-  - PDF generation with configurable company details
-  - Email sending via SMTP
-  - Dry-run mode
-  - Results export and PDF download
+- **Chạy cục bộ an toàn:** Mặc định máy chủ web chỉ lắng nghe tại `127.0.0.1` (chỉ truy cập được trên chính máy tính đang chạy).
+- **Bảo vệ thông tin nhạy cảm:** Các file `.env`, `company_config.json`, `payslip_history.db`, `*.xlsx` và `*.pdf` đã được cấu hình loại trừ trong `.gitignore` để không bao giờ bị đẩy nhầm lên kho mã nguồn.
+- **Chạy kiểm thử tự động:**
+  ```bash
+  python -m unittest discover -s tests -v
+  ```

@@ -84,46 +84,91 @@ def validate_excel_data(df: pd.DataFrame, required_columns: List[str]) -> Tuple[
     return len(errors) == 0, errors
 
 
-def find_payroll_warnings(df: pd.DataFrame, tolerance: float = 1000.0) -> List[str]:
+AUDIT_COLUMNS = ["row_idx", "EmployeeNumber", "Name", "Department", "Category", "Detail"]
+
+
+def audit_payroll_rows(df: pd.DataFrame, tolerance: float = 1000.0) -> pd.DataFrame:
     """
-    Return non-blocking warnings for HR review:
-    - Duplicate EmployeeNumber codes (e.g. typos in Mã NV)
-    - NetPay differing from (GrossIncome - TotalDeductions) by more than 1,000 VNĐ rounding
+    Return a structured per-row audit table of non-blocking HR/accounting anomalies:
+    - Duplicate EmployeeNumber codes
+    - NetPay == 0 despite positive GrossIncome
+    - NetPay differing from (GrossIncome - TotalDeductions) beyond rounding tolerance
+    - WorkDays exceeding StandardDays (when StandardDays > 0)
+    - WorkDays == 0 while MainSalary > 0 (when sheet tracks WorkDays)
+    - Mandatory employee insurance differing from 10.5% of InsuranceSalary (when both > 0)
     """
     if df.empty:
-        return []
+        return pd.DataFrame(columns=AUDIT_COLUMNS)
 
-    warnings: List[str] = []
+    issues = []
 
-    if 'EmployeeNumber' in df.columns:
-        duplicates = df[(df['EmployeeNumber'] != '') & df.duplicated(subset=['EmployeeNumber'], keep=False)]
+    def _add(idx, row, category: str, detail: str) -> None:
+        issues.append({
+            "row_idx": idx,
+            "EmployeeNumber": str(row.get("EmployeeNumber", "") or ""),
+            "Name": str(row.get("Name", "") or f"Dòng {idx + 1}"),
+            "Department": str(row.get("Department", "") or ""),
+            "Category": category,
+            "Detail": detail,
+        })
+
+    if "EmployeeNumber" in df.columns:
+        duplicates = df[(df["EmployeeNumber"] != "") & df.duplicated(subset=["EmployeeNumber"], keep=False)]
         if not duplicates.empty:
-            grouped = []
-            for code, grp in duplicates.groupby('EmployeeNumber'):
-                names = ", ".join(grp['Name'].astype(str).tolist()) if 'Name' in grp.columns else ""
-                grouped.append(f"{code} ({names})")
-            warnings.append("Trùng Mã NV trên bảng lương (vẫn xuất & gửi riêng theo từng dòng/email): " + "; ".join(grouped[:5]))
+            for code, grp in duplicates.groupby("EmployeeNumber"):
+                peer_names = ", ".join(grp["Name"].astype(str).tolist()) if "Name" in grp.columns else ""
+                for idx, row in grp.iterrows():
+                    _add(idx, row, "Trùng Mã NV", f"Mã NV {code} xuất hiện nhiều lần ({peer_names})")
 
-    required = {'GrossIncome', 'TotalDeductions', 'NetPay'}
-    if required.issubset(df.columns):
-        for idx, row in df.iterrows():
-            if pd.isna(row['NetPay']):
-                continue
-            gross = float(row['GrossIncome'])
-            ded = float(row['TotalDeductions'])
-            net = float(row['NetPay'])
+    tracks_workdays = "WorkDays" in df.columns and (pd.to_numeric(df["WorkDays"], errors="coerce").fillna(0) > 0).any()
+
+    for idx, row in df.iterrows():
+        if {"GrossIncome", "TotalDeductions", "NetPay"}.issubset(df.columns) and pd.notna(row["NetPay"]):
+            gross = float(row["GrossIncome"] or 0)
+            ded = float(row["TotalDeductions"] or 0)
+            net = float(row["NetPay"] or 0)
             if net == 0 and gross > 0:
-                name = row.get('Name') or f'Dòng {idx + 1}'
-                emp_no = row.get('EmployeeNumber') or 'N/A'
-                warnings.append(f"Thực lĩnh bằng 0đ dù Tổng thu nhập {gross:,.0f}đ — {name} ({emp_no})")
+                _add(idx, row, "Thực lĩnh = 0", f"Thực lĩnh bằng 0đ dù Tổng thu nhập {gross:,.0f}đ")
             if abs((gross - ded) - net) > tolerance:
-                name = row.get('Name') or f'Dòng {idx + 1}'
-                emp_no = row.get('EmployeeNumber') or 'N/A'
-                warnings.append(
-                    f"Lệch thực lĩnh > {tolerance:,.0f}đ — {name} ({emp_no}): "
-                    f"Tổng thu nhập {gross:,.0f} - Khấu trừ {ded:,.0f} ≠ Thực lĩnh {net:,.0f}"
+                _add(
+                    idx,
+                    row,
+                    "Lệch thực lĩnh",
+                    f"Tổng thu nhập {gross:,.0f} - Khấu trừ {ded:,.0f} ≠ Thực lĩnh {net:,.0f}",
                 )
-    return warnings
+
+        std_days = float(row.get("StandardDays", 0) or 0) if "StandardDays" in df.columns else 0.0
+        work_days = float(row.get("WorkDays", 0) or 0) if "WorkDays" in df.columns else 0.0
+        main_sal = float(row.get("MainSalary", 0) or 0) if "MainSalary" in df.columns else 0.0
+
+        if std_days > 0 and work_days > std_days:
+            _add(
+                idx,
+                row,
+                "Vượt công chuẩn",
+                f"Số công chính ({work_days:g}) lớn hơn Ngày công chuẩn ({std_days:g})",
+            )
+        elif tracks_workdays and work_days <= 0 and main_sal > 0:
+            _add(
+                idx,
+                row,
+                "Công = 0 có lương",
+                f"Số công chính = 0 nhưng Lương chính vẫn phát sinh {main_sal:,.0f}đ",
+            )
+
+        if {"InsuranceSalary", "TotalInsurance"}.issubset(df.columns):
+            ins_base = float(row.get("InsuranceSalary", 0) or 0)
+            tot_ins = float(row.get("TotalInsurance", 0) or 0)
+            expected_ins = ins_base * 0.105
+            if ins_base > 0 and tot_ins > 0 and abs(tot_ins - expected_ins) > tolerance:
+                _add(
+                    idx,
+                    row,
+                    "Lệch trích BHXH",
+                    f"BH NLĐ ({tot_ins:,.0f}đ) lệch so với 10.5% Lương đóng BH ({expected_ins:,.0f}đ)",
+                )
+
+    return pd.DataFrame(issues, columns=AUDIT_COLUMNS)
 
 
 def test_smtp_connection(email: str, password: str,

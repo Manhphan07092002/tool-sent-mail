@@ -4,8 +4,9 @@ import io
 import re
 import unicodedata
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
+import openpyxl
 import pandas as pd
 
 from config.constants import NUMERIC_COLUMNS, REQUIRED_COLUMNS, STRING_COLUMNS
@@ -48,11 +49,63 @@ def _decode_csv_bytes(raw_bytes: bytes) -> str:
     return raw_bytes.decode("utf-8", errors="replace")
 
 
+def _looks_like_payroll_sheet(ws) -> bool:
+    """Quickly inspect top 20 rows in read-only mode to see if a worksheet contains payroll headers."""
+    for row in ws.iter_rows(min_row=1, max_row=20, values_only=True):
+        cells = [_norm(c) for c in row if c is not None]
+        if not cells:
+            continue
+        if any("mã nv" in c for c in cells) and any("họ và tên" in c for c in cells):
+            return True
+        if "employeenumber" in cells and "name" in cells:
+            return True
+    return False
+
+
+def list_excel_sheets(uploaded_file, file_name: str = "") -> Tuple[List[str], str]:
+    """
+    Return (visible_sheet_names, best_default_sheet_name) for an uploaded Excel/CSV file.
+    Prefers the workbook's active sheet if it contains payroll headers, otherwise the latest matching sheet.
+    """
+    name = file_name or getattr(uploaded_file, "name", None) or (
+        str(uploaded_file) if isinstance(uploaded_file, (str, Path)) else ""
+    )
+    if str(name).lower().endswith(".csv"):
+        return ["CSV"], "CSV"
+
+    src = io.BytesIO(uploaded_file) if isinstance(uploaded_file, (bytes, bytearray)) else uploaded_file
+    if hasattr(src, "seek"):
+        src.seek(0)
+
+    wb = openpyxl.load_workbook(src, read_only=True, data_only=True)
+    try:
+        visible = [ws.title for ws in wb.worksheets if getattr(ws, "sheet_state", "visible") == "visible"]
+        sheets = visible or list(wb.sheetnames)
+        if not sheets:
+            return [], ""
+
+        active_title = wb.active.title if wb.active is not None else sheets[0]
+        if active_title in sheets and _looks_like_payroll_sheet(wb[active_title]):
+            return sheets, active_title
+
+        matching = [title for title in sheets if _looks_like_payroll_sheet(wb[title])]
+        if matching:
+            return sheets, matching[-1]
+
+        return sheets, (active_title if active_title in sheets else sheets[0])
+    finally:
+        wb.close()
+        if hasattr(src, "seek"):
+            src.seek(0)
+
+
 def _read_raw_grid(uploaded_file, sheet_name=0) -> pd.DataFrame:
     name = getattr(uploaded_file, "name", None) or (str(uploaded_file) if isinstance(uploaded_file, (str, Path)) else "")
     if str(name).lower().endswith(".csv"):
         if isinstance(uploaded_file, (str, Path)):
             raw_bytes = Path(uploaded_file).read_bytes()
+        elif isinstance(uploaded_file, (bytes, bytearray)):
+            raw_bytes = bytes(uploaded_file)
         else:
             if hasattr(uploaded_file, "seek"):
                 uploaded_file.seek(0)
@@ -61,9 +114,11 @@ def _read_raw_grid(uploaded_file, sheet_name=0) -> pd.DataFrame:
         sample_lines = text.splitlines()[:15]
         sep = ";" if sum(l.count(";") for l in sample_lines) > sum(l.count(",") for l in sample_lines) else ","
         return pd.read_csv(io.StringIO(text), sep=sep, header=None, dtype=object)
-    if hasattr(uploaded_file, "seek"):
-        uploaded_file.seek(0)
-    return pd.read_excel(uploaded_file, sheet_name=sheet_name, header=None, dtype=object)
+    src = io.BytesIO(uploaded_file) if isinstance(uploaded_file, (bytes, bytearray)) else uploaded_file
+    if hasattr(src, "seek"):
+        src.seek(0)
+    target_sheet = 0 if sheet_name in (None, "", "CSV") else sheet_name
+    return pd.read_excel(src, sheet_name=target_sheet, header=None, dtype=object)
 
 
 def _extract_top_metadata(raw_df: pd.DataFrame, header_idx: int) -> Dict[str, Any]:
@@ -190,6 +245,8 @@ def _map_tranle_columns(h1: List[Any], h2: List[Any]) -> Dict[str, int]:
                 claim("BHTN", idx)
             elif sub == "cộng":
                 claim("TotalInsurance", idx)
+        elif ("chi phí dn" in current_group or "chi phí doanh nghiệp" in current_group) and sub == "cộng":
+            claim("EmployerInsurance", idx)
 
     return col_map
 
@@ -298,6 +355,7 @@ def load_excel_file(uploaded_file, sheet_name=0) -> pd.DataFrame:
                 rec[key] = _nfc(row_vals[c_idx])
 
         # Ensure default columns exist (NetPay defaults to None if unmapped/blank so validation catches it)
+        rec.setdefault("EmployerInsurance", 0.0)
         for req_col in REQUIRED_COLUMNS:
             default_val = "" if req_col in STRING_COLUMNS else (None if req_col == "NetPay" else 0.0)
             rec.setdefault(req_col, default_val)
@@ -312,3 +370,59 @@ def load_excel_file(uploaded_file, sheet_name=0) -> pd.DataFrame:
     df = _finalize_dataframe(df, meta)
     df["TotalDeductions"] = df["TotalInsurance"] + df["PersonalIncomeTax"]
     return df
+
+
+def load_contact_roster(raw_bytes: bytes, file_name: str) -> pd.DataFrame:
+    """Load recipient contacts from either a Tran Le payroll sheet or a flexible Email/Name sheet."""
+    cols = ["EmployeeNumber", "Name", "Department", "Email"]
+    _, default_sheet = list_excel_sheets(raw_bytes, file_name=file_name)
+    sheet_arg = default_sheet if default_sheet and default_sheet != "CSV" else 0
+
+    buf = io.BytesIO(raw_bytes)
+    buf.name = file_name
+    df_parsed = load_excel_file(buf, sheet_name=sheet_arg)
+    if not df_parsed.empty and "Email" in df_parsed.columns and "Name" in df_parsed.columns:
+        return pd.DataFrame({
+            "EmployeeNumber": df_parsed["EmployeeNumber"].astype(str) if "EmployeeNumber" in df_parsed.columns else "",
+            "Name": df_parsed["Name"].astype(str),
+            "Department": df_parsed["Department"].astype(str) if "Department" in df_parsed.columns else "",
+            "Email": df_parsed["Email"].astype(str),
+        })[cols]
+
+    # Flexible fallback for simple contact sheets (supports Excel, ,/; CSV, and Vietnamese headers)
+    buf2 = io.BytesIO(raw_bytes)
+    buf2.name = file_name
+    raw_df = _read_raw_grid(buf2, sheet_name=sheet_arg)
+    if raw_df.empty:
+        return pd.DataFrame(columns=cols)
+
+    hdr_idx: Optional[int] = None
+    for idx in range(min(25, len(raw_df))):
+        norm_cells = [_norm(v) for v in raw_df.iloc[idx].tolist()]
+        if any(c in ("email", "e-mail", "mail") or "email" in c for c in norm_cells):
+            hdr_idx = idx
+            break
+    if hdr_idx is None:
+        return pd.DataFrame(columns=cols)
+
+    headers = [_norm(v) for v in raw_df.iloc[hdr_idx].tolist()]
+    email_col = next((i for i, h in enumerate(headers) if "email" in h or "mail" in h), None)
+    if email_col is None:
+        return pd.DataFrame(columns=cols)
+    name_col = next((i for i, h in enumerate(headers) if "họ" in h or "tên" in h or "name" in h), None)
+    dept_col = next((i for i, h in enumerate(headers) if "bộ phận" in h or "phòng" in h or "dept" in h), None)
+    emp_col = next((i for i, h in enumerate(headers) if "mã" in h or "emp" in h), None)
+
+    records = []
+    for r_i in range(hdr_idx + 1, len(raw_df)):
+        row_vals = raw_df.iloc[r_i].tolist()
+        mail = _nfc(row_vals[email_col]) if email_col < len(row_vals) else ""
+        if not mail:
+            continue
+        records.append({
+            "EmployeeNumber": _nfc(row_vals[emp_col]) if (emp_col is not None and emp_col < len(row_vals)) else "",
+            "Name": _nfc(row_vals[name_col]) if (name_col is not None and name_col < len(row_vals)) else "",
+            "Department": _nfc(row_vals[dept_col]) if (dept_col is not None and dept_col < len(row_vals)) else "",
+            "Email": mail,
+        })
+    return pd.DataFrame(records, columns=cols)
