@@ -60,7 +60,12 @@ def build_zip_bytes(pdf_paths: Iterable[str | Path]) -> bytes:
     if not existing:
         return b""
     buf = io.BytesIO()
+    seen: dict[str, int] = {}
     with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
         for pdf_file in existing:
-            zf.write(pdf_file, arcname=pdf_file.name)
+            name = pdf_file.name
+            count = seen.get(name, 0) + 1
+            seen[name] = count
+            arcname = name if count == 1 else f"{pdf_file.stem}_{count}{pdf_file.suffix}"
+            zf.write(pdf_file, arcname=arcname)
     return buf.getvalue()

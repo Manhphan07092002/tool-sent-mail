@@ -127,16 +127,26 @@ def _shutdown_server(port_file: Path, port: int) -> None:
     os._exit(0)
 
 
+def _bind_exclusive(sock: socket.socket) -> None:
+    if hasattr(socket, "SO_EXCLUSIVEADDRUSE"):
+        try:
+            sock.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+        except OSError:
+            pass
+
+
 def _find_free_port(start_port: int = DEFAULT_PORT, max_tries: int = 20) -> int:
     # shortcut: bind() avoids Windows 2s loopback SYN-retransmit stall from connect_ex() on closed ports
     for port in range(start_port, start_port + max_tries):
         with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+            _bind_exclusive(sock)
             try:
                 sock.bind((HOST, port))
                 return port
             except OSError:
                 continue
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+        _bind_exclusive(sock)
         sock.bind((HOST, 0))
         return int(sock.getsockname()[1])
 

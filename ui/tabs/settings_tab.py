@@ -146,9 +146,16 @@ def _render_settings_form(s_rev: int) -> None:
 def _render_json_and_logo_panel(s_rev: int, active_logo_uri: str) -> None:
     with st.container(border=True):
         sec_heading("Nhập / Xuất file cấu hình JSON", "folder-open")
+        include_pwd = st.checkbox(
+            "Bao gồm mật khẩu SMTP trong file xuất",
+            value=False,
+            key="t5_exp_pwd",
+        )
         st.download_button(
             "Xuất file company_config.json hiện tại",
-            data=lambda: constants.serialize_company_config_bytes(current_config_dict()),
+            data=lambda inc=include_pwd: constants.serialize_company_config_bytes(
+                {**current_config_dict(), **({} if inc else {"smtp_password": ""})}
+            ),
             file_name="company_config.json",
             mime="application/json",
             width="stretch",

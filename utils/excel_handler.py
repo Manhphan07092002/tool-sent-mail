@@ -26,6 +26,8 @@ def _to_float(val: Any) -> Optional[float]:
     txt = _nfc(val).replace(",", "")
     if not txt:
         return None
+    if re.fullmatch(r"-?\d{1,3}(?:\.\d{3})+", txt):
+        txt = txt.replace(".", "")
     try:
         return float(txt)
     except ValueError:
@@ -387,7 +389,13 @@ def load_contact_roster(raw_bytes: bytes, file_name: str) -> pd.DataFrame:
     buf = io.BytesIO(raw_bytes)
     buf.name = file_name
     df_parsed = load_excel_file(buf, sheet_name=sheet_arg)
-    if not df_parsed.empty and "Email" in df_parsed.columns and "Name" in df_parsed.columns:
+    if (
+        not df_parsed.empty
+        and "Email" in df_parsed.columns
+        and "Name" in df_parsed.columns
+        and "NetPay" in df_parsed.columns
+        and df_parsed["NetPay"].notna().any()
+    ):
         return pd.DataFrame({
             "EmployeeNumber": df_parsed["EmployeeNumber"].astype(str) if "EmployeeNumber" in df_parsed.columns else "",
             "Name": df_parsed["Name"].astype(str),

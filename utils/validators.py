@@ -91,7 +91,8 @@ def validate_excel_data(df: pd.DataFrame, required_columns: List[str]) -> Tuple[
                 (f" và {len(invalid_emails) - 5} người khác" if len(invalid_emails) > 5 else "")
             )
 
-        dup_emails = df[(df['Email'] != '') & df.duplicated(subset=['Email'], keep=False)]
+        email_norm = df['Email'].fillna('').astype(str).str.strip().str.lower()
+        dup_emails = df[(email_norm != '') & email_norm.duplicated(keep=False)]
         if not dup_emails.empty:
             emails_list = dup_emails['Email'].unique().tolist()[:5]
             errors.append(f"Trùng địa chỉ email người nhận: {', '.join(emails_list)}")

@@ -1,10 +1,59 @@
 """Configuration constants for Tran Le payslip automation"""
 
+import base64
+import ctypes
+import ctypes.wintypes
 import json
 import os
 import re
 import sys
 from pathlib import Path
+
+
+class _DataBlob(ctypes.Structure):
+    _fields_ = [("cbData", ctypes.wintypes.DWORD), ("pbData", ctypes.POINTER(ctypes.c_char))]
+
+
+def _dpapi_encrypt(plaintext: str) -> str:
+    """Protect a secret on Windows using current-user DPAPI."""
+    if not plaintext or os.name != "nt":
+        return plaintext
+    raw = plaintext.encode("utf-8")
+    buf = ctypes.create_string_buffer(raw, len(raw))
+    in_blob = _DataBlob(len(raw), ctypes.cast(buf, ctypes.POINTER(ctypes.c_char)))
+    out_blob = _DataBlob()
+    if not ctypes.windll.crypt32.CryptProtectData(
+        ctypes.byref(in_blob), "PayslipAutomationSMTP", None, None, None, 0, ctypes.byref(out_blob)
+    ):
+        return plaintext
+    try:
+        protected = ctypes.string_at(out_blob.pbData, out_blob.cbData)
+        return "dpapi:" + base64.b64encode(protected).decode("ascii")
+    finally:
+        ctypes.windll.kernel32.LocalFree(out_blob.pbData)
+
+
+def _dpapi_decrypt(value: str) -> str:
+    """Unprotect a `dpapi:`-prefixed secret created on the same Windows account."""
+    if not value.startswith("dpapi:") or os.name != "nt":
+        return value
+    try:
+        raw = base64.b64decode(value[6:].encode("ascii"))
+    except Exception:
+        return ""
+    if not raw:
+        return ""
+    buf = ctypes.create_string_buffer(raw, len(raw))
+    in_blob = _DataBlob(len(raw), ctypes.cast(buf, ctypes.POINTER(ctypes.c_char)))
+    out_blob = _DataBlob()
+    if not ctypes.windll.crypt32.CryptUnprotectData(
+        ctypes.byref(in_blob), None, None, None, None, 0, ctypes.byref(out_blob)
+    ):
+        return ""
+    try:
+        return ctypes.string_at(out_blob.pbData, out_blob.cbData).decode("utf-8")
+    finally:
+        ctypes.windll.kernel32.LocalFree(out_blob.pbData)
 
 
 def _is_dir_writable(path: Path) -> bool:
@@ -161,6 +210,8 @@ def parse_company_config_bytes(raw_bytes: bytes) -> tuple[bool, dict | None, str
         logged_out = bool(smtp_config.get("logged_out", False))
         explicit_user = str(smtp_config.get("user") or smtp_config.get("email") or "").strip()
         raw_pwd = str(smtp_config.get("password") or "")
+        if raw_pwd.startswith("dpapi:"):
+            raw_pwd = _dpapi_decrypt(raw_pwd)
         if logged_out:
             smtp_user = ""
             smtp_password = ""
@@ -213,10 +264,12 @@ def parse_company_config_bytes(raw_bytes: bytes) -> tuple[bool, dict | None, str
         return False, None, f"Lỗi khi đọc cấu hình: {str(e)}"
 
 
-def serialize_company_config_bytes(cfg: dict) -> bytes:
+def serialize_company_config_bytes(cfg: dict, *, protect_password: bool = False) -> bytes:
     """Serialize normalized UI config dictionary into standard company_config.json UTF-8 bytes."""
     user = str(cfg.get("smtp_email", "")).strip()
     pwd = str(cfg.get("smtp_password", ""))
+    if protect_password and pwd and not pwd.startswith("dpapi:"):
+        pwd = _dpapi_encrypt(pwd)
     smtp_payload = {
         "host": str(cfg.get("smtp_server", SMTP_SERVER)).strip(),
         "port": int(cfg.get("smtp_port", SMTP_PORT)),
@@ -243,6 +296,6 @@ def save_company_config_local(cfg: dict, target_path: Path = LOCAL_CONFIG_PATH) 
     target = Path(target_path)
     target.parent.mkdir(parents=True, exist_ok=True)
     tmp_path = target.with_suffix(".json.tmp")
-    tmp_path.write_bytes(serialize_company_config_bytes(cfg))
+    tmp_path.write_bytes(serialize_company_config_bytes(cfg, protect_password=True))
     tmp_path.replace(target)
     return target

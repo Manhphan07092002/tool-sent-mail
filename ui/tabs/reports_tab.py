@@ -41,6 +41,9 @@ def _render_reports_workspace(
             "Hãy chép `DejaVuSans.ttf` vào thư mục `assets/` để tránh lỗi dấu trên PDF."
         )
 
+    df_live = st.session_state.get("df")
+    if df_live is not None and len(df_live) == len(working_df):
+        working_df = df_live
     selected_df = _current_selected_df(selected_df)
     preview_cfg = build_company_config(sheet_meta)
     logo_valid = valid_logo_path(st.session_state.company_logo_path)

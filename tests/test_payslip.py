@@ -1272,5 +1272,188 @@ class LauncherLifecycleTests(unittest.TestCase):
         self.assertEqual(out, "")
 
 
+class AuditRegressionTests(unittest.TestCase):
+    def test_deliver_message_quota_vs_user_unknown(self):
+        import smtplib
+        from email.message import EmailMessage
+
+        sender = EmailSender("hr@example.com", "secret", smtp_server="smtp.example.com", smtp_port=465, smtp_secure=True)
+        msg = EmailMessage()
+
+        with patch.object(sender, "_send_with_retry", side_effect=smtplib.SMTPDataError(554, b"5.4.5 Daily user sending quota exceeded")):
+            ok, detail, quota = sender._deliver_message(msg, "a@example.com")
+            self.assertFalse(ok)
+            self.assertTrue(quota)
+            self.assertIn("VƯỢT HẠN MỨC", detail)
+
+        with patch.object(sender, "_send_with_retry", side_effect=smtplib.SMTPDataError(550, b"5.1.1 User unknown")):
+            ok, detail, quota = sender._deliver_message(msg, "bad@example.com")
+            self.assertFalse(ok)
+            self.assertFalse(quota)
+            self.assertIn("550", detail)
+
+        with patch.object(sender, "_send_with_retry", side_effect=smtplib.SMTPRecipientsRefused({"bad@example.com": (550, b"5.1.1 User unknown")})):
+            ok, _, quota = sender._deliver_message(msg, "bad@example.com")
+            self.assertFalse(ok)
+            self.assertFalse(quota)
+
+    def test_case_insensitive_duplicate_email_and_nan_netpay_record(self):
+        from utils.validators import validate_excel_data
+
+        dup_df = pd.DataFrame([
+            {
+                "EmployeeNumber": "NV01", "Name": "Nguyễn A", "Email": "User@TranLe.vn",
+                "WorkDays": 26, "BaseSalary": 10000000, "GrossIncome": 10000000,
+                "TotalDeductions": 0, "NetPay": 10000000,
+            },
+            {
+                "EmployeeNumber": "NV02", "Name": "Nguyễn B", "Email": " user@tranle.vn ",
+                "WorkDays": 26, "BaseSalary": 10000000, "GrossIncome": 10000000,
+                "TotalDeductions": 0, "NetPay": 10000000,
+            },
+        ])
+        ok, errs = validate_excel_data(dup_df, REQUIRED_COLUMNS)
+        self.assertFalse(ok)
+        self.assertTrue(any("Trùng địa chỉ email" in e for e in errs))
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            db_file = Path(tmpdir) / "nan_netpay.db"
+            batch_df = pd.DataFrame([{
+                "PayrollPeriod": "THÁNG 12/2026",
+                "EmployeeNumber": "NV99",
+                "Name": "Test NaN",
+                "Department": "IT",
+                "Position": "Dev",
+                "Email": "nan@example.com",
+                "WorkDays": 26.0,
+                "BaseSalary": 0.0,
+                "GrossIncome": 0.0,
+                "TotalInsurance": 0.0,
+                "PersonalIncomeTax": 0.0,
+                "TotalDeductions": 0.0,
+                "NetPay": float("nan"),
+                "PrintNote": False,
+                "Note": "",
+            }])
+            fake_sender = MagicMock()
+            fake_sender.connect.return_value = (True, "OK")
+            fake_sender.send_payslip.return_value = (True, "Sent", False)
+            res_list, quota_hit, err_msg = run_payslip_batch(
+                batch_df,
+                dry_run=True,
+                use_random_password=True,
+                custom_note="",
+                send_delay_sec=0.0,
+                pdf_output_dir=tmpdir,
+                company_config={"company_name": "Trần Lê"},
+                logo_path=None,
+                email_sender=fake_sender,
+                db_path=db_file,
+            )
+            self.assertEqual(err_msg, "")
+            self.assertFalse(quota_hit)
+            self.assertNotIn("Lỗi ghi CSDL", res_list[0]["Message"])
+            hist = query_history(mode="dry_run", period="THÁNG 12/2026", db_path=db_file)
+            self.assertEqual(len(hist), 1)
+            self.assertEqual(float(hist.loc[0, "net_pay"]), 0.0)
+
+    def test_vietnamese_float_contact_roster_no_emp_no_and_zip_dedupe(self):
+        from utils.excel_handler import _to_float
+        from utils.temp_storage import build_zip_bytes
+        import zipfile
+
+        self.assertEqual(_to_float("15.000.000"), 15000000.0)
+        self.assertEqual(_to_float("10.5"), 10.5)
+
+        wb = openpyxl.Workbook()
+        ws = wb.active
+        ws.title = "DanhBa"
+        ws.append(["Họ và tên", "Phòng ban", "Email"])
+        ws.append(["Trần Văn A", "Kinh doanh", "a@tranlecorp.com.vn"])
+        ws.append(["Lê Thị B", "Kế toán", "b@tranlecorp.com.vn"])
+        bio = io.BytesIO()
+        wb.save(bio)
+        roster = load_contact_roster(bio.getvalue(), "contacts.xlsx")
+        self.assertEqual(len(roster), 2)
+        self.assertEqual(roster["Email"].tolist(), ["a@tranlecorp.com.vn", "b@tranlecorp.com.vn"])
+        self.assertEqual(roster["Department"].tolist(), ["Kinh doanh", "Kế toán"])
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            d1 = Path(tmpdir) / "sub1"
+            d2 = Path(tmpdir) / "sub2"
+            d1.mkdir()
+            d2.mkdir()
+            p1 = d1 / "NV01.pdf"
+            p2 = d2 / "NV01.pdf"
+            p1.write_bytes(b"%PDF-1.4 A")
+            p2.write_bytes(b"%PDF-1.4 B")
+            zbytes = build_zip_bytes([p1, p2])
+            with zipfile.ZipFile(io.BytesIO(zbytes)) as zf:
+                self.assertEqual(sorted(zf.namelist()), ["NV01.pdf", "NV01_2.pdf"])
+                self.assertEqual(zf.read("NV01.pdf"), b"%PDF-1.4 A")
+                self.assertEqual(zf.read("NV01_2.pdf"), b"%PDF-1.4 B")
+
+    def test_dpapi_config_roundtrip_and_frozen_cache_modules(self):
+        import importlib
+        import inspect
+        import ui.cache
+        import ui.icons
+        import ui.styles
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            cfg_path = Path(tmpdir) / "company_config.json"
+            secret_pwd = "TopSecret!2026#"
+            save_company_config_local(
+                {
+                    "company_name": "Trần Lê",
+                    "company_address": "Đà Nẵng",
+                    "footer_text": "Bảo mật",
+                    "document_id": "BM-01",
+                    "effectivity_date": "01/01/2026",
+                    "smtp_email": "hr@tranlecorp.com.vn",
+                    "smtp_password": secret_pwd,
+                    "smtp_server": "mail.tranlecorp.com.vn",
+                    "smtp_port": 465,
+                    "smtp_secure": True,
+                },
+                target_path=cfg_path,
+            )
+            disk_text = cfg_path.read_text(encoding="utf-8")
+            if os.name == "nt":
+                self.assertNotIn(secret_pwd, disk_text)
+                self.assertIn("dpapi:", disk_text)
+            ok, parsed, msg = parse_company_config_bytes(cfg_path.read_bytes())
+            self.assertTrue(ok, msg)
+            self.assertEqual(parsed["smtp_password"], secret_pwd)
+
+        with patch.object(inspect, "getsource", side_effect=OSError("could not get source code")):
+            importlib.reload(ui.icons)
+            importlib.reload(ui.cache)
+            importlib.reload(ui.styles)
+            self.assertIn("rocket-lunch", ui.icons.UICONS)
+            self.assertTrue(callable(ui.cache.cached_known_contacts))
+            self.assertTrue(callable(ui.styles.inject_corporate_theme))
+            self.assertTrue(callable(ui.styles.logo_data_uri))
+
+    def test_default_contacts_seed_once_on_fresh_db_and_respect_deletes(self):
+        from utils.history_store import DEFAULT_CONTACTS_PATH, seed_default_contacts
+
+        self.assertTrue(DEFAULT_CONTACTS_PATH.is_file())
+        with tempfile.TemporaryDirectory() as tmpdir:
+            db_file = Path(tmpdir) / "fresh_pc.db"
+            seeded = seed_default_contacts(db_path=db_file)
+            self.assertGreaterEqual(seeded, 38)
+            roster = list_known_contacts(db_path=db_file)
+            self.assertEqual(len(roster), seeded)
+            self.assertIn("xuantt@tranlecorp.com.vn", roster["Email"].tolist())
+
+            # Second seed call is idempotent, even if user deletes all contacts later
+            self.assertEqual(seed_default_contacts(db_path=db_file), 0)
+            delete_company_contacts(roster["id"].tolist(), db_path=db_file)
+            self.assertEqual(len(list_known_contacts(db_path=db_file)), 0)
+            self.assertEqual(seed_default_contacts(db_path=db_file), 0)
+            self.assertEqual(len(list_known_contacts(db_path=db_file)), 0)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -145,11 +145,15 @@ class EmailSender:
             if refused:
                 return False, f"Máy chủ từ chối người nhận {to_email}: {refused}", False
             return True, f"Đã gửi tới {to_email}", False
-        except smtplib.SMTPSenderRefused as e:
-            error_msg = str(e).lower()
-            if "quota" in error_msg or "limit" in error_msg or "554" in str(e) or "450" in str(e):
+        except (smtplib.SMTPSenderRefused, smtplib.SMTPDataError, smtplib.SMTPRecipientsRefused) as e:
+            raw_msg = str(e)
+            error_msg = raw_msg.lower()
+            quota_markers = ("quota", "limit", "too many", "rate", "5.4.5", "4.7.0", "4.7.1")
+            if any(marker in error_msg for marker in quota_markers) or (
+                isinstance(e, smtplib.SMTPSenderRefused) and ("554" in raw_msg or "450" in raw_msg)
+            ):
                 return False, "VƯỢT HẠN MỨC: Đã chạm giới hạn gửi email của máy chủ", True
-            return False, f"Lỗi SMTP: {str(e)}", False
+            return False, f"Lỗi SMTP: {raw_msg}", False
         except smtplib.SMTPException as e:
             return False, f"Lỗi SMTP: {str(e)}", False
         except Exception as e:
@@ -363,12 +367,19 @@ def run_payslip_batch(
 
     def _safe_record(row_item, pwd_val: Optional[str], *, mode: str, status_val: str, detail_val: str) -> str:
         try:
+            raw_net = row_item.get("NetPay", 0.0) if hasattr(row_item, "get") else row_item["NetPay"]
+            try:
+                net_val = 0.0 if raw_net is None else float(raw_net)
+            except (TypeError, ValueError):
+                net_val = 0.0
+            if net_val != net_val:  # NaN -> 0.0 so SQLite record_sent never fails on empty/NaN NetPay
+                net_val = 0.0
             record_sent(
                 payroll_period=row_item["PayrollPeriod"],
                 emp_no=row_item["EmployeeNumber"],
                 name=row_item["Name"],
                 email=row_item["Email"],
-                net_pay=float(row_item["NetPay"]),
+                net_pay=net_val,
                 pdf_password=pwd_val or "",
                 db_path=db_path,
                 dispatch_mode=mode,

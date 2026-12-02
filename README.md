@@ -45,16 +45,17 @@ streamlit run app.py
 ```powershell
 powershell -ExecutionPolicy Bypass -File .\build_exe.ps1
 ```
-Sau khi đóng gói xong, thư mục chạy độc lập nằm tại `dist\PayslipAutomation\PayslipAutomation.exe`.
+Sau khi đóng gói xong, thư mục chạy độc lập nằm tại `dist\PayslipAutomation\PayslipAutomation.exe` và bộ cài đặt Windows (nếu máy có Inno Setup 6) nằm tại `dist\PayslipAutomation_Setup.exe`.
 
 ---
 
-## 3. Cấu trúc 4 Không gian làm việc trên Giao diện
+## 3. Cấu trúc 5 Không gian làm việc trên Giao diện
 
-1. **📤 Phát hành Phiếu lương:** Nạp file `.xlsx`/`.csv`, chọn Sheet tháng, xem thẻ tổng hợp KPI, lọc bộ phận / lọc dòng có lưu ý đối soát, duyệt ghi chú in lên PDF, gửi mail thử và phát hành hàng loạt.
-2. **👁️ Xem PDF & Báo cáo BGĐ:** Xem trực tiếp mặt phiếu PDF từng cá nhân ngay trên trình duyệt, tải nhanh gói `.zip` theo danh sách chọn, xem và tải Báo cáo Tổng hợp Quỹ lương (`.pdf` & `.xlsx`).
-3. **🕒 Nhật ký & Tra cứu Mật khẩu:** Tra cứu lại mật khẩu PDF các kỳ trước cho nhân viên quên mật khẩu, xuất biên bản phát hành lương (`.csv`) và gỡ khóa chống trùng khi cần phát hành bản lương điều chỉnh.
-4. **⚙️ Cấu hình Hệ thống:** Chỉnh sửa trực tiếp tên/địa chỉ công ty, chân trang PDF, mã biểu mẫu, cấu hình SMTP, logo thương hiệu và lưu trực tiếp vào `company_config.json` trên máy.
+1. **Phát hành Phiếu lương:** Nạp file `.xlsx`/`.csv`, chọn Sheet tháng, xem thẻ tổng hợp KPI, lọc bộ phận / lọc dòng có lưu ý đối soát, duyệt ghi chú in lên PDF, gửi mail thử và phát hành hàng loạt.
+2. **Gửi Mail Thông báo:** Soạn email thông báo tùy chỉnh kèm tệp đính kèm, gửi cho 1 người, nhiều người hoặc toàn công ty từ Danh bạ Công ty SQLite (hỗ trợ đồng bộ từ Tab 1 và nhập danh bạ Excel).
+3. **Xem PDF & Báo cáo BGĐ:** Xem trực tiếp mặt phiếu PDF từng cá nhân ngay trên trình duyệt, tải nhanh gói `.zip` theo danh sách chọn, xem và tải Báo cáo Tổng hợp Quỹ lương (`.pdf` & `.xlsx`).
+4. **Nhật ký & Tra cứu Mật khẩu:** Tra cứu lại mật khẩu PDF các kỳ trước cho nhân viên quên mật khẩu, xuất biên bản phát hành lương (`.csv`), gỡ khóa chống trùng khi cần phát hành bản điều chỉnh và sao lưu CSDL SQLite.
+5. **Cấu hình Hệ thống:** Chỉnh sửa trực tiếp tên/địa chỉ công ty, chân trang PDF, mã biểu mẫu, cấu hình SMTP, logo thương hiệu và lưu trực tiếp vào `company_config.json` trên máy.
 
 ---
 
@@ -62,27 +63,46 @@ Sau khi đóng gói xong, thư mục chạy độc lập nằm tại `dist\Paysl
 
 ```text
 payslip-automation/
-├── app.py                      # Điều phối chính ứng dụng Streamlit (4 Tab nghiệp vụ)
-├── Chay_Ung_Dung.bat           # Bộ khởi chạy 1-click trên Windows
+├── app.py                        # Điều phối chính ứng dụng Streamlit (5 Tab nghiệp vụ)
+├── launcher.py                   # Trình khởi chạy Windows .exe độc lập & kiểm tra cổng
+├── PayslipAutomation.spec        # Cấu hình đóng gói PyInstaller (--onedir)
+├── build_exe.ps1                 # Script build PyInstaller + tạo bộ cài Inno Setup
+├── installer.iss                 # Kịch bản trình cài đặt Windows (PayslipAutomation_Setup.exe)
+├── Chay_Ung_Dung.bat             # Bộ khởi chạy 1-click ở chế độ mã nguồn
 ├── ui/
-│   ├── styles.py               # Giao diện CSS doanh nghiệp, Hero banner & thẻ KPI
-│   └── dialogs.py              # Hộp thoại chọn thư mục & xác nhận trước khi gửi mail
+│   ├── styles.py                 # Giao diện CSS doanh nghiệp, Hero banner & thẻ KPI
+│   ├── icons.py                  # Bộ biểu tượng Flaticon UIcons Bold Rounded (offline .woff2)
+│   ├── cache.py                  # Cache phiên làm việc theo chữ ký CSDL & xuất PDF/ZIP
+│   ├── state.py                  # Quản lý Session State & ngữ cảnh bảng lương
+│   ├── sidebar.py                # Thanh điều hướng bên trái, trạng thái SMTP & tải mẫu
+│   ├── dialogs.py                # Hộp thoại chọn thư mục, quản lý danh bạ & xác nhận gửi mail
+│   ├── components/
+│   │   └── directory_table.py    # Bảng danh bạ tương tác (thêm/sửa/xóa & chọn gửi)
+│   └── tabs/
+│       ├── dispatch_tab.py       # Tab 1: Phát hành Phiếu lương
+│       ├── broadcast_tab.py      # Tab 2: Gửi Mail Thông báo
+│       ├── reports_tab.py        # Tab 3: Xem PDF & Báo cáo BGĐ
+│       ├── history_tab.py        # Tab 4: Nhật ký & Tra cứu Mật khẩu
+│       └── settings_tab.py       # Tab 5: Cấu hình Hệ thống
 ├── utils/
-│   ├── excel_handler.py        # Bộ phân tích Excel đa Sheet & CSV chuẩn Trần Lê
-│   ├── validators.py           # Kiểm tra dữ liệu bắt buộc & đối soát cảnh báo kế toán
-│   ├── pdf_generator.py        # Kết xuất PDF phiếu lương, PDF & Excel tổng hợp BGĐ
-│   ├── email_sender.py         # Gửi email HTML/Text qua SMTPS/STARTTLS & xử lý lô
-│   └── history_store.py        # Sổ lịch sử SQLite, chống gửi trùng & tra cứu mật khẩu
+│   ├── excel_handler.py          # Bộ phân tích Excel đa Sheet, CSV & danh bạ chuẩn Trần Lê
+│   ├── validators.py             # Kiểm tra dữ liệu bắt buộc & đối soát cảnh báo kế toán
+│   ├── pdf_generator.py          # Kết xuất PDF phiếu lương, PDF & Excel tổng hợp BGĐ
+│   ├── email_sender.py           # Gửi email HTML/Text qua SMTPS/STARTTLS & xử lý lô
+│   ├── history_store.py          # Sổ lịch sử SQLite, danh bạ, chống gửi trùng & tra cứu mật khẩu
+│   └── temp_storage.py           # Quản lý thư mục tạm & nén ZIP phiếu lương
 ├── config/
-│   └── constants.py            # Cấu hình hằng số, đọc .env & lưu company_config.json
+│   └── constants.py              # Hằng số, đọc .env & lưu/mã hóa DPAPI company_config.json
 ├── templates/
-│   ├── payroll_template.xlsx   # Bảng lương Excel mẫu chuẩn
-│   └── company_config.json     # Cấu hình JSON mẫu
+│   ├── payroll_template.xlsx     # Bảng lương Excel mẫu chuẩn
+│   └── company_config.json       # Cấu hình JSON mẫu
 ├── assets/
-│   ├── logo.png                # Logo Công ty Trần Lê
-│   └── favicon.png             # Biểu tượng trình duyệt
+│   ├── fonts/
+│   │   └── uicons-bold-rounded.woff2  # Font icon nhúng offline
+│   ├── logo.png                  # Logo Công ty Trần Lê
+│   └── favicon.png               # Biểu tượng trình duyệt
 └── tests/
-    └── test_payslip.py         # Bộ kiểm thử tự động (Unit & Integration Tests)
+    └── test_payslip.py           # Bộ kiểm thử tự động (Unit & Integration Tests)
 ```
 
 ---

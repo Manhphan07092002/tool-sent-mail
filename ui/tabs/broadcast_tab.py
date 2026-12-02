@@ -115,6 +115,22 @@ def _select_recipients(ctx: PayrollContext) -> tuple[str, list[dict], list[str]]
             else:
                 selected_recipients = base_roster_df.to_dict("records")
                 st.success(f"Đã tự động nạp toàn công ty từ {roster_source_label}.")
+                if not dir_df.empty and tab1_recs:
+                    dir_mails = {str(m).strip().lower() for m in dir_df["Email"] if m}
+                    missing_t1 = [
+                        r for r in tab1_recs
+                        if str(r.get("Email", "")).strip() and str(r.get("Email", "")).strip().lower() not in dir_mails
+                    ]
+                    if missing_t1:
+                        syn_c1, syn_c2 = st.columns([3.2, 1.3], vertical_alignment="center")
+                        syn_c1.info(
+                            f"Phát hiện **{len(missing_t1)}** nhân sự ở Tab 1 chưa có trong Danh bạ Công ty lưu sẵn."
+                        )
+                        if syn_c2.button("Đồng bộ thêm từ Tab 1", width="stretch", key="bc_sync_tab1"):
+                            added, updated = history_store.upsert_contacts(missing_t1)
+                            st.session_state.dir_rev = st.session_state.get("dir_rev", 0) + 1
+                            st.session_state.bc_dir_ok = f"Đã đồng bộ từ Tab 1 (+{added} mới, cập nhật {updated})."
+                            st.rerun(scope="fragment")
             with st.container(key="tl_exp_bc_dir"):
                 with st.expander(f"Xem & Quản lý Danh bạ Công ty — Thêm / Sửa / Xóa ({len(base_roster_df)} người)", expanded=False):
                     render_modern_directory(base_roster_df, tab1_recs, selection_for_send=False)

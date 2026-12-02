@@ -124,11 +124,11 @@ def _render_payroll_editor(
             if btn_select_all:
                 st.session_state.editor_state_df.loc[visible_indices, "Send"] = True
                 st.session_state.editor_rev = st.session_state.get("editor_rev", 0) + 1
-                st.rerun(scope="fragment")
+                st.rerun()
             elif btn_deselect_all:
                 st.session_state.editor_state_df.loc[visible_indices, "Send"] = False
                 st.session_state.editor_rev = st.session_state.get("editor_rev", 0) + 1
-                st.rerun(scope="fragment")
+                st.rerun()
 
             editor_view = pd.DataFrame(index=visible_indices)
             editor_view["Send"] = state_df.loc[visible_indices, "Send"]
@@ -565,7 +565,6 @@ def _render_batch_results(payroll_period: str) -> None:
                     st.rerun()
 
 
-@st.fragment
 def _render_loaded_workspace(
     df: pd.DataFrame,
     file_sig: str,

@@ -48,6 +48,9 @@ smtp_host_line = (
     if st.session_state.get("smtp_server") else "Chưa cấu hình máy chủ"
 )
 smtp_user_line = str(st.session_state.smtp_from or st.session_state.smtp_email or "Chưa nạp tài khoản gửi")
+if not st.session_state.get("_default_contacts_seeded"):
+    history_store.seed_default_contacts()
+    st.session_state._default_contacts_seeded = True
 db_stats = history_store.get_db_stats()
 
 render_sidebar(

@@ -1,5 +1,6 @@
 """Local SQLite database for payslip password lookup, duplicate-send guard, and usage activity logs."""
 
+import json
 import re
 import sqlite3
 import tempfile
@@ -11,9 +12,10 @@ from typing import Iterable, List, Optional, Set
 
 import pandas as pd
 
-from config.constants import APP_DIR
+from config.constants import APP_DIR, BUNDLE_DIR
 
 DEFAULT_DB_PATH = APP_DIR / "payslip_history.db"
+DEFAULT_CONTACTS_PATH = BUNDLE_DIR / "templates" / "default_contacts.json"
 
 DISPATCH_MODE_LABELS = {
     "live": "Gửi thật",
@@ -137,6 +139,14 @@ def init_db(db_path: Optional[Path] = None) -> Path:
                 department TEXT NOT NULL DEFAULT '',
                 email TEXT NOT NULL UNIQUE,
                 updated_at TEXT NOT NULL
+            )
+            """
+        )
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS app_meta (
+                key TEXT PRIMARY KEY,
+                value TEXT NOT NULL
             )
             """
         )
@@ -441,9 +451,6 @@ def export_db_bytes(db_path: Optional[Path] = None) -> bytes:
 snapshot_db_bytes = export_db_bytes
 
 
-snapshot_db_bytes = export_db_bytes
-
-
 def get_db_stats(db_path: Optional[Path] = None) -> dict:
     """Return summary counts, modification timestamp, and resolved file location for the SQLite DB."""
     target = _ensure_db(db_path, create_if_missing=True)
@@ -501,6 +508,45 @@ def upsert_company_contacts(rows: Iterable[dict], db_path: Optional[Path] = None
             payload,
         )
     return len(payload)
+
+
+def seed_default_contacts(
+    db_path: Optional[Path] = None,
+    seed_path: Optional[Path] = None,
+) -> int:
+    """Seed company_contacts once from bundled default_contacts.json on fresh installs."""
+    target = _ensure_db(db_path, create_if_missing=True)
+    with closing(_connect(target)) as conn:
+        already_seeded = conn.execute(
+            "SELECT 1 FROM app_meta WHERE key = 'default_contacts_seeded'"
+        ).fetchone()
+        if already_seeded:
+            return 0
+        existing_count = int(conn.execute("SELECT COUNT(*) FROM company_contacts").fetchone()[0])
+
+    if existing_count > 0:
+        with closing(_connect(target)) as conn, conn:
+            conn.execute(
+                "INSERT OR REPLACE INTO app_meta (key, value) VALUES ('default_contacts_seeded', '1')"
+            )
+        return 0
+
+    src = Path(seed_path) if seed_path is not None else Path(DEFAULT_CONTACTS_PATH)
+    if not src.is_file():
+        return 0
+    try:
+        records = json.loads(src.read_text(encoding="utf-8"))
+    except Exception:
+        return 0
+    if not isinstance(records, list) or not records:
+        return 0
+
+    inserted = upsert_company_contacts(records, db_path=target)
+    with closing(_connect(target)) as conn, conn:
+        conn.execute(
+            "INSERT OR REPLACE INTO app_meta (key, value) VALUES ('default_contacts_seeded', '1')"
+        )
+    return inserted
 
 
 def update_company_contacts(rows: Iterable[dict], db_path: Optional[Path] = None) -> int:
