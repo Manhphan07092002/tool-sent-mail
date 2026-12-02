@@ -190,6 +190,8 @@ def _map_tranle_columns(h1: List[Any], h2: List[Any]) -> Dict[str, int]:
             claim("Name", idx)
         elif "chức vụ" in top or top == "position":
             claim("Position", idx)
+        elif "bộ phận" in top or "phòng ban" in top or top == "department":
+            claim("Department", idx)
         elif top == "email":
             claim("Email", idx)
         elif "lương thỏa thuận" in top:
@@ -308,7 +310,7 @@ def load_excel_file(uploaded_file, sheet_name=0) -> pd.DataFrame:
 
     # Check if h2 was actually a subheader row or already data
     data_start = header_idx + 2
-    if h2 and _is_int_stt(h2[col_map.get("STT", 0)] if col_map else None):
+    if h2 and (_is_int_stt(h2[col_map.get("STT", 0)] if col_map else None) or any("@" in _nfc(v) for v in h2)):
         data_start = header_idx + 1
 
     records: List[Dict[str, Any]] = []
@@ -352,7 +354,10 @@ def load_excel_file(uploaded_file, sheet_name=0) -> pd.DataFrame:
         }
         for key, c_idx in col_map.items():
             if c_idx < len(row_vals):
-                rec[key] = _nfc(row_vals[c_idx])
+                val = _nfc(row_vals[c_idx])
+                if key == "Department" and not val:
+                    continue
+                rec[key] = val
 
         # Ensure default columns exist (NetPay defaults to None if unmapped/blank so validation catches it)
         rec.setdefault("EmployerInsurance", 0.0)

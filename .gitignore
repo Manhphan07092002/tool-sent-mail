@@ -45,5 +45,7 @@ Thumbs.db
 
 # Temp
 .server_port
+launcher.log
+launcher_error.log
 temp/
 tmp/

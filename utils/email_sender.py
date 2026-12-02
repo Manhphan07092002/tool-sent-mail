@@ -4,6 +4,7 @@ import html
 import mimetypes
 import re
 import smtplib
+import tempfile
 import time
 from email.message import EmailMessage
 from email.utils import formataddr, formatdate, make_msgid
@@ -109,22 +110,21 @@ class EmailSender:
         header_title: str,
         eyebrow: str,
         inner_html: str,
-        top_banner_html: str = "",
         footer_note: str = "Email được phát hành tự động từ Hệ thống Quản trị nội bộ.",
     ) -> str:
         return (
-            '<!DOCTYPE html><html><body style="margin:0;padding:20px 12px;background:#f1f5f9;'
-            'font-family:Arial,Helvetica,sans-serif;font-size:14px;color:#1f2937;line-height:1.6;">'
+            '<!DOCTYPE html><html><body style="margin:0;padding:24px 12px;background:#f1f5f9;'
+            'font-family:Arial,Helvetica,sans-serif;font-size:14px;color:#1e293b;line-height:1.65;">'
             '<table role="presentation" cellpadding="0" cellspacing="0" width="100%" '
-            'style="max-width:620px;margin:0 auto;background:#ffffff;border:1px solid #e2e8f0;border-radius:10px;overflow:hidden;">'
-            '<tr><td style="height:5px;background:#ea580c;font-size:0;line-height:0;">&nbsp;</td></tr>'
-            f'<tr><td>{top_banner_html}'
-            '<div style="padding:22px 24px 14px 24px;border-bottom:1px solid #f1f5f9;">'
-            f'<div style="font-size:11.5px;font-weight:700;text-transform:uppercase;letter-spacing:0.06em;color:#ea580c;">{html.escape(eyebrow)}</div>'
-            f'<div style="font-size:18px;font-weight:700;color:#0f172a;margin-top:4px;">{html.escape(header_title)}</div>'
+            'style="max-width:620px;margin:0 auto;background:#ffffff;border:1px solid #e2e8f0;'
+            'border-radius:12px;overflow:hidden;box-shadow:0 2px 10px rgba(15,23,42,0.04);">'
+            '<tr><td>'
+            '<div style="padding:22px 28px 18px 28px;background:#f8fafc;border-bottom:1px solid #e2e8f0;">'
+            f'<div style="font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:0.08em;color:#475569;">{html.escape(eyebrow)}</div>'
+            f'<div style="font-size:19px;font-weight:700;color:#0f172a;margin-top:6px;line-height:1.3;">{html.escape(header_title)}</div>'
             '</div>'
-            f'<div style="padding:20px 24px;">{inner_html}</div>'
-            '<div style="padding:10px 24px;background:#f8fafc;border-top:1px solid #e2e8f0;font-size:11.5px;color:#64748b;">'
+            f'<div style="padding:24px 28px;">{inner_html}</div>'
+            '<div style="padding:14px 28px;background:#f8fafc;border-top:1px solid #e2e8f0;font-size:11.5px;color:#64748b;">'
             f'{html.escape(footer_note)}'
             '</div>'
             '</td></tr></table></body></html>'
@@ -219,68 +219,61 @@ class EmailSender:
         esc_period = html.escape(period)
         esc_sender = html.escape(self.sender_name)
         esc_reply = html.escape(self.from_address)
-        test_banner_html = (
-            '<div style="background:#fef3c7;color:#92400e;padding:8px 20px;font-size:12.5px;'
-            'font-weight:600;border-bottom:1px solid #fde68a;">'
-            'BẢN KIỂM TRA NỘI BỘ — Email này được gửi tới địa chỉ nhận thử nghiệm.'
-            '</div>'
-            if is_test else ""
-        )
         meta_rows_html = ""
         if emp_no:
             meta_rows_html += (
-                f'<tr><td style="padding:5px 0;color:#64748b;width:140px;">Mã nhân viên:</td>'
-                f'<td style="padding:5px 0;color:#0f172a;font-weight:600;">{html.escape(emp_no)}</td></tr>'
+                '<tr><td style="padding:8px 0;color:#64748b;width:150px;border-bottom:1px solid #e2e8f0;">Mã nhân viên</td>'
+                f'<td style="padding:8px 0;color:#0f172a;font-weight:600;border-bottom:1px solid #e2e8f0;">{html.escape(emp_no)}</td></tr>'
             )
         if dept_pos:
             meta_rows_html += (
-                f'<tr><td style="padding:5px 0;color:#64748b;width:140px;">Bộ phận / Chức vụ:</td>'
-                f'<td style="padding:5px 0;color:#0f172a;font-weight:600;">{html.escape(dept_pos)}</td></tr>'
+                '<tr><td style="padding:8px 0;color:#64748b;width:150px;border-bottom:1px solid #e2e8f0;">Bộ phận / Chức vụ</td>'
+                f'<td style="padding:8px 0;color:#0f172a;font-weight:600;border-bottom:1px solid #e2e8f0;">{html.escape(dept_pos)}</td></tr>'
             )
         meta_rows_html += (
-            f'<tr><td style="padding:5px 0;color:#64748b;width:140px;">Kỳ thanh toán:</td>'
-            f'<td style="padding:5px 0;color:#ea580c;font-weight:700;">{esc_period}</td></tr>'
+            '<tr><td style="padding:8px 0;color:#64748b;width:150px;">Kỳ thanh toán</td>'
+            f'<td style="padding:8px 0;color:#1d4ed8;font-weight:700;">{esc_period}</td></tr>'
         )
 
         pwd_html = (
-            '<div style="margin:16px 0;padding:12px 16px;background:#fff7ed;border:1px solid #fed7aa;'
-            'border-left:4px solid #ea580c;border-radius:6px;">'
-            '<div style="font-size:13px;color:#9a3412;margin-bottom:4px;">🔒 <strong>Mật khẩu mở file PDF đính kèm:</strong></div>'
-            f'<div style="font-family:Consolas,Monaco,monospace;font-size:18px;font-weight:700;'
-            f'letter-spacing:2px;color:#0f172a;">{html.escape(clean_pwd)}</div>'
-            '<div style="font-size:12px;color:#64748b;margin-top:4px;">'
+            '<div style="margin:18px 0;padding:16px 18px;background:#f8fafc;border:1px solid #cbd5e1;'
+            'border-radius:10px;text-align:center;">'
+            '<div style="font-size:12.5px;font-weight:700;color:#334155;margin-bottom:10px;">🔒 Mật khẩu mở file PDF đính kèm</div>'
+            f'<div style="display:inline-block;padding:8px 20px;background:#ffffff;border:1px solid #cbd5e1;'
+            f'border-radius:8px;font-family:Consolas,Monaco,monospace;font-size:20px;font-weight:700;'
+            f'letter-spacing:3px;color:#0f172a;">{html.escape(clean_pwd)}</div>'
+            '<div style="font-size:12px;color:#64748b;margin-top:10px;">'
             'Lưu ý: Nhập đúng chữ IN HOA và chữ số khi mở file trên điện thoại hoặc máy tính.'
             '</div></div>'
             if clean_pwd else ""
         )
         note_html = (
-            '<div style="margin:16px 0;padding:12px 16px;background:#f8fafc;border:1px solid #e2e8f0;'
-            'border-left:4px solid #334155;border-radius:6px;color:#1e293b;font-size:13.5px;">'
-            '<div style="font-weight:700;margin-bottom:4px;">📌 Thông báo từ Phòng HCNS:</div>'
+            '<div style="margin:16px 0;padding:14px 16px;background:#f8fafc;border:1px solid #e2e8f0;'
+            'border-radius:8px;color:#1e293b;font-size:13.5px;">'
+            '<div style="font-weight:700;color:#0f172a;margin-bottom:4px;">📌 Thông báo từ Phòng HCNS</div>'
             f'{html.escape(clean_note).replace(chr(10), "<br>")}'
             '</div>'
             if clean_note else ""
         )
         inner_html = (
             f'<p style="margin:0 0 12px 0;">Kính gửi <strong>{esc_name}</strong>,</p>'
-            f'<p style="margin:0 0 14px 0;">Phòng Hành chính Nhân sự trân trọng gửi bạn phiếu thanh toán lương kỳ <strong>{esc_period}</strong> trong file PDF đính kèm.</p>'
-            '<table role="presentation" cellpadding="0" cellspacing="0" width="100%" '
-            'style="background:#f8fafc;border:1px solid #e2e8f0;border-radius:6px;padding:10px 14px;font-size:13.5px;margin-bottom:14px;">'
-            f'{meta_rows_html}</table>'
+            f'<p style="margin:0 0 16px 0;">Phòng Hành chính Nhân sự trân trọng gửi bạn phiếu thanh toán lương kỳ <strong>{esc_period}</strong> trong file PDF đính kèm.</p>'
+            '<div style="margin:16px 0;padding:4px 16px;background:#f8fafc;border:1px solid #e2e8f0;border-radius:8px;">'
+            '<table role="presentation" cellpadding="0" cellspacing="0" width="100%" style="font-size:13.5px;border-collapse:collapse;">'
+            f'{meta_rows_html}</table></div>'
             f'{pwd_html}'
             f'{note_html}'
-            '<p style="margin:14px 0 0 0;font-size:13.5px;color:#334155;">'
+            '<p style="margin:16px 0 0 0;font-size:13.5px;color:#475569;">'
             'Vui lòng kiểm tra kỹ thông tin chi tiết trên phiếu lương. Thông tin tiền lương mang tính bảo mật cá nhân; '
-            f'nếu có thắc mắc hoặc cần đối soát, vui lòng phản hồi trực tiếp email này (<a href="mailto:{esc_reply}" style="color:#ea580c;text-decoration:none;">{esc_reply}</a>) '
+            f'nếu có thắc mắc hoặc cần đối soát, vui lòng phản hồi trực tiếp email này (<a href="mailto:{esc_reply}" style="color:#2563eb;text-decoration:none;font-weight:600;">{esc_reply}</a>) '
             'hoặc liên hệ Phòng Hành chính Nhân sự.</p>'
-            '<p style="margin:18px 0 0 0;">Trân trọng,<br>'
+            '<p style="margin:20px 0 0 0;color:#334155;">Trân trọng,<br>'
             f'<strong style="color:#0f172a;">{esc_sender}</strong></p>'
         )
         html_body = self._build_html_shell(
             header_title=f"Thông báo Phiếu lương — {period}",
             eyebrow=self.sender_name,
             inner_html=inner_html,
-            top_banner_html=test_banner_html,
             footer_note="Email được phát hành tự động từ Hệ thống Quản trị Phiếu lương nội bộ.",
         )
         msg.add_alternative(html_body, subtype="html")
@@ -508,7 +501,7 @@ def render_custom_email_content(
     esc_reply = html.escape(reply_to or "")
     reply_line = (
         f'<p style="margin:18px 0 0 0;font-size:12.5px;color:#64748b;">'
-        f'Mọi phản hồi xin vui lòng trả lời trực tiếp email này (<a href="mailto:{esc_reply}" style="color:#ea580c;text-decoration:none;">{esc_reply}</a>).</p>'
+        f'Mọi phản hồi xin vui lòng trả lời trực tiếp email này (<a href="mailto:{esc_reply}" style="color:#2563eb;text-decoration:none;font-weight:600;">{esc_reply}</a>).</p>'
         if esc_reply else ""
     )
     inner_html = (
@@ -601,3 +594,91 @@ def run_custom_email_batch(
         email_sender.disconnect()
 
     return results, quota_exceeded, ""
+
+
+def run_test_payslip_emails(
+    working_df,
+    test_jobs: Sequence[Tuple[int, int, str]],
+    *,
+    use_random_password: bool,
+    custom_note: str,
+    logo_path: Optional[str],
+    company_config: dict,
+    email_sender: EmailSender,
+    db_path: Optional[Path] = None,
+) -> Tuple[list[dict], int, list[str], str]:
+    """Generate sample encrypted payslips and send test emails to QA recipients."""
+    conn_ok, conn_msg = email_sender.connect()
+    if not conn_ok:
+        return [], 0, [], conn_msg
+
+    outcomes: list[dict] = []
+    ok_cnt = 0
+    targets: list[str] = []
+    try:
+        with tempfile.TemporaryDirectory() as tmp_test_dir:
+            for row_no, e_idx, target_addr in test_jobs:
+                sample_row = working_df.iloc[e_idx]
+                emp_name = sample_row.get("Name", "Không rõ")
+                try:
+                    row_pwd = str(sample_row.get("PDFPassword", "")).strip()
+                    test_pwd = row_pwd or (generate_pdf_password(6) if use_random_password else None)
+                    test_pdf = create_payslip_pdf(
+                        sample_row,
+                        output_dir=tmp_test_dir,
+                        logo_path=logo_path,
+                        company_config=company_config,
+                        pdf_password=test_pwd,
+                    )
+                    send_ok, send_msg, _ = email_sender.send_payslip(
+                        sample_row,
+                        test_pdf,
+                        pdf_password=test_pwd,
+                        to_override=target_addr,
+                        is_test=True,
+                        custom_note=custom_note,
+                    )
+                    db_warn = ""
+                    try:
+                        record_sent(
+                            payroll_period=sample_row["PayrollPeriod"],
+                            emp_no=sample_row["EmployeeNumber"],
+                            name=sample_row["Name"],
+                            email=target_addr,
+                            net_pay=float(sample_row["NetPay"]),
+                            pdf_password=test_pwd or "",
+                            db_path=db_path,
+                            dispatch_mode="test",
+                            status="Đã gửi" if send_ok else "Thất bại",
+                            detail=f"Phiếu mẫu của {sample_row['Email']} gửi tới {target_addr} — {send_msg}",
+                        )
+                    except Exception as db_err:
+                        db_warn = f" *(⚠️ Lỗi ghi CSDL: {db_err})*"
+
+                    targets.append(target_addr)
+                    if send_ok:
+                        ok_cnt += 1
+                    outcomes.append({
+                        "row_no": row_no,
+                        "name": emp_name,
+                        "target_addr": target_addr,
+                        "send_ok": send_ok,
+                        "send_msg": send_msg,
+                        "test_pwd": test_pwd,
+                        "db_warn": db_warn,
+                    })
+                except Exception as e:
+                    targets.append(target_addr)
+                    outcomes.append({
+                        "row_no": row_no,
+                        "name": emp_name,
+                        "target_addr": target_addr,
+                        "send_ok": False,
+                        "send_msg": str(e),
+                        "test_pwd": None,
+                        "db_warn": "",
+                    })
+    finally:
+        email_sender.disconnect()
+
+    return outcomes, ok_cnt, targets, ""

@@ -8,8 +8,10 @@ import shutil
 import socket
 import subprocess
 import sys
+import tempfile
 import threading
 import time
+import traceback
 import urllib.request
 import webbrowser
 from pathlib import Path
@@ -20,12 +22,23 @@ from streamlit import config as _st_config
 from streamlit.web import bootstrap
 
 import config.constants as _constants
+import ui.cache  # noqa: F401
+import ui.components.directory_table  # noqa: F401
 import ui.dialogs  # noqa: F401
+import ui.icons  # noqa: F401
+import ui.sidebar  # noqa: F401
+import ui.state  # noqa: F401
 import ui.styles  # noqa: F401
+import ui.tabs.broadcast_tab  # noqa: F401
+import ui.tabs.dispatch_tab  # noqa: F401
+import ui.tabs.history_tab  # noqa: F401
+import ui.tabs.reports_tab  # noqa: F401
+import ui.tabs.settings_tab  # noqa: F401
 import utils.email_sender  # noqa: F401
 import utils.excel_handler  # noqa: F401
 import utils.history_store  # noqa: F401
 import utils.pdf_generator  # noqa: F401
+import utils.temp_storage  # noqa: F401
 import utils.validators  # noqa: F401
 
 HOST = "127.0.0.1"
@@ -33,6 +46,7 @@ DEFAULT_PORT = 8501
 APP_MUTEX_NAMES = ("TranLePayslipAutomationMutex", r"Global\TranLePayslipAutomationMutex")
 _DIRECT_OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 _MUTEX_HANDLES: list[int] = []
+_LOG_STREAM: object | None = None
 
 
 def _acquire_app_mutex() -> None:
@@ -46,7 +60,33 @@ def _acquire_app_mutex() -> None:
                 _MUTEX_HANDLES.append(handle)
 
 
-def _configure_console_utf8() -> None:
+def _release_app_mutex() -> None:
+    """Close held OS mutex handles before exiting."""
+    if sys.platform == "win32" and _MUTEX_HANDLES:
+        import ctypes
+
+        while _MUTEX_HANDLES:
+            handle = _MUTEX_HANDLES.pop()
+            try:
+                ctypes.windll.kernel32.CloseHandle(handle)
+            except Exception:
+                pass
+
+
+def _configure_console_utf8(log_dir: Path | None = None) -> None:
+    """Configure UTF-8 output, redirecting None streams in GUI/pythonw mode to launcher.log."""
+    global _LOG_STREAM
+    if sys.stdout is None or sys.stderr is None:
+        log_path = (log_dir or _constants.APP_DIR) / "launcher.log"
+        try:
+            _LOG_STREAM = open(log_path, "w", encoding="utf-8", errors="replace", buffering=1)
+        except OSError:
+            _LOG_STREAM = open(os.devnull, "w", encoding="utf-8")
+        if sys.stdout is None:
+            sys.stdout = _LOG_STREAM  # type: ignore[assignment]
+        if sys.stderr is None:
+            sys.stderr = _LOG_STREAM  # type: ignore[assignment]
+
     for stream in (sys.stdout, sys.stderr):
         if hasattr(stream, "reconfigure"):
             try:
@@ -80,20 +120,34 @@ def _read_active_instance_port(port_file: Path) -> int | None:
     return None
 
 
+def _cleanup_port_file(port_file: Path, port: int) -> None:
+    try:
+        if port_file.is_file() and port_file.read_text(encoding="utf-8").strip() == str(port):
+            port_file.unlink(missing_ok=True)
+    except OSError:
+        pass
+
+
 def _register_port_file(port_file: Path, port: int) -> None:
     try:
         port_file.write_text(str(port), encoding="utf-8")
     except OSError:
         return
 
-    def _cleanup() -> None:
-        try:
-            if port_file.is_file() and port_file.read_text(encoding="utf-8").strip() == str(port):
-                port_file.unlink(missing_ok=True)
-        except OSError:
-            pass
+    atexit.register(_cleanup_port_file, port_file, port)
 
-    atexit.register(_cleanup)
+
+def _shutdown_server(port_file: Path, port: int) -> None:
+    """Release port lock/mutexes and terminate the background server process."""
+    _cleanup_port_file(port_file, port)
+    _release_app_mutex()
+    for stream in (sys.stdout, sys.stderr):
+        try:
+            if stream is not None:
+                stream.flush()
+        except Exception:
+            pass
+    os._exit(0)
 
 
 def _find_free_port(start_port: int = DEFAULT_PORT, max_tries: int = 20) -> int:
@@ -119,26 +173,50 @@ def _find_edge_executable() -> str | None:
     return None
 
 
-def _open_ui(url: str, prefer_app_window: bool = True) -> None:
+def _edge_app_profile_dir() -> Path:
+    base = Path(os.getenv("LOCALAPPDATA") or tempfile.gettempdir())
+    profile_dir = base / "PayslipAutomation" / "edge_app_profile"
+    profile_dir.mkdir(parents=True, exist_ok=True)
+    return profile_dir
+
+
+def _open_ui(url: str, prefer_app_window: bool = True) -> subprocess.Popen[bytes] | None:
     if prefer_app_window:
         edge = _find_edge_executable()
         if edge:
             try:
-                subprocess.Popen([edge, f"--app={url}"])
-                return
+                profile_dir = _edge_app_profile_dir()
+                return subprocess.Popen(
+                    [
+                        edge,
+                        f"--app={url}",
+                        f"--user-data-dir={profile_dir}",
+                        "--no-first-run",
+                        "--no-default-browser-check",
+                        "--disable-background-mode",
+                    ]
+                )
             except OSError:
                 pass
     webbrowser.open(url)
+    return None
 
 
-def _open_when_ready(port: int, prefer_app_window: bool) -> None:
+def _open_when_ready(
+    port: int,
+    prefer_app_window: bool,
+    port_file: Path,
+    auto_exit: bool = True,
+) -> None:
     url = f"http://{HOST}:{port}"
     for _ in range(100):
         if _is_streamlit_alive(port):
-            _open_ui(url, prefer_app_window=prefer_app_window)
-            return
+            break
         time.sleep(0.2)
-    _open_ui(url, prefer_app_window=prefer_app_window)
+    proc = _open_ui(url, prefer_app_window=prefer_app_window)
+    if auto_exit and proc is not None:
+        proc.wait()
+        _shutdown_server(port_file, port)
 
 
 def main() -> None:
@@ -149,6 +227,7 @@ def main() -> None:
     argv = set(sys.argv[1:])
     headless = "--headless" in argv
     prefer_app_window = "--browser" not in argv
+    auto_exit = "--no-auto-exit" not in argv
 
     active_port = _read_active_instance_port(port_file)
     if active_port is not None:
@@ -176,7 +255,7 @@ def main() -> None:
     if not headless:
         threading.Thread(
             target=_open_when_ready,
-            args=(port, prefer_app_window),
+            args=(port, prefer_app_window, port_file, auto_exit),
             daemon=True,
         ).start()
 
@@ -193,5 +272,34 @@ def main() -> None:
     bootstrap.run(app_script, False, [], flag_options)
 
 
+def _report_fatal_error(exc: BaseException, headless: bool) -> None:
+    """Persist startup traceback and alert the user so console crashes never vanish silently."""
+    tb = traceback.format_exc()
+    log_path = _constants.APP_DIR / "launcher_error.log"
+    try:
+        log_path.write_text(tb, encoding="utf-8")
+    except OSError:
+        pass
+    print(f"\n[LỖI KHỞI ĐỘNG] {exc}\n{tb}", file=sys.stderr, flush=True)
+    if sys.platform == "win32" and not headless:
+        try:
+            import ctypes
+
+            msg = (
+                "Không thể khởi động ứng dụng Phiếu lương Trần Lê.\n\n"
+                f"Lỗi: {exc}\n"
+                f"Chi tiết đã lưu tại:\n{log_path}"
+            )
+            ctypes.windll.user32.MessageBoxW(None, msg, "Lỗi khởi động — Phiếu lương Trần Lê", 0x10)
+        except Exception:
+            pass
+
+
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except KeyboardInterrupt:
+        pass
+    except Exception as exc:
+        _report_fatal_error(exc, headless="--headless" in set(sys.argv[1:]))
+        sys.exit(1)

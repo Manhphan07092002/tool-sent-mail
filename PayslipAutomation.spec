@@ -5,7 +5,6 @@ from PyInstaller.utils.hooks import collect_data_files, collect_submodules, copy
 project_dir = Path(SPECPATH).resolve()
 
 _EXCLUDED_STREAMLIT_PREFIXES = (
-    "streamlit.hello",
     "streamlit.testing",
     "streamlit.external.langchain",
 )
@@ -20,13 +19,24 @@ binaries = []
 hiddenimports = [
     "sqlite3",
     "config.constants",
-    "ui.styles",
+    "ui.cache",
+    "ui.components.directory_table",
     "ui.dialogs",
-    "utils.pdf_generator",
+    "ui.icons",
+    "ui.sidebar",
+    "ui.state",
+    "ui.styles",
+    "ui.tabs.broadcast_tab",
+    "ui.tabs.dispatch_tab",
+    "ui.tabs.history_tab",
+    "ui.tabs.reports_tab",
+    "ui.tabs.settings_tab",
     "utils.email_sender",
-    "utils.history_store",
-    "utils.validators",
     "utils.excel_handler",
+    "utils.history_store",
+    "utils.pdf_generator",
+    "utils.temp_storage",
+    "utils.validators",
 ]
 
 datas += collect_data_files("streamlit")
@@ -72,7 +82,6 @@ a = Analysis(
         "pytest",
         "IPython",
         "pydeck",
-        "streamlit.hello",
         "streamlit.testing",
         "streamlit.external.langchain",
     ],
@@ -91,7 +100,7 @@ exe = EXE(
     bootloader_ignore_signals=False,
     strip=False,
     upx=True,
-    console=True,
+    console=False,
     disable_windowed_traceback=False,
     icon=str(icon_file) if icon_file.exists() else None,
 )

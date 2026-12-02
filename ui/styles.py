@@ -7,6 +7,8 @@ from pathlib import Path
 import pandas as pd
 import streamlit as st
 
+from ui.icons import build_uicons_css, fi
+
 
 @st.cache_data(show_spinner=False)
 def logo_data_uri(logo_path: str | None) -> str:
@@ -19,6 +21,7 @@ def logo_data_uri(logo_path: str | None) -> str:
 
 
 def inject_corporate_theme() -> None:
+    st.markdown(build_uicons_css(), unsafe_allow_html=True)
     st.markdown(
         """
 <style>
@@ -304,6 +307,13 @@ def inject_corporate_theme() -> None:
         letter-spacing: 0.05em;
         color: #64748b;
         margin-bottom: 5px;
+        display: flex;
+        align-items: center;
+        gap: 6px;
+    }
+    .tl-kpi-label i.fi {
+        font-size: 14px;
+        color: #ea580c;
     }
     .tl-kpi-val {
         font-size: 18.5px;
@@ -566,25 +576,25 @@ def inject_corporate_theme() -> None:
 
 
 def smtp_status_badge(config_loaded: bool, smtp_state: str) -> tuple[str, str]:
-    """Return (sidebar_dot_text, hero_pill_html) for current SMTP state ('verified' | 'untested' | 'failed')."""
+    """Return (sidebar_status_html, hero_pill_html) for current SMTP state ('verified' | 'untested' | 'failed')."""
     if not config_loaded:
         return (
-            "🟠 Chưa cấu hình SMTP",
-            '<span class="tl-pill tl-pill-warn">⚠️ Chưa nạp cấu hình SMTP</span>',
+            f'<span class="tl-inline-ico" style="color:#c2410c;">{fi("triangle-warning")}<span>Chưa cấu hình SMTP</span></span>',
+            f'<span class="tl-pill tl-pill-warn">{fi("triangle-warning")}<span>Chưa nạp cấu hình SMTP</span></span>',
         )
     if smtp_state == "verified":
         return (
-            "🟢 Đã xác thực SMTP",
-            '<span class="tl-pill tl-pill-ok">✅ SMTP Đã xác thực sẵn sàng</span>',
+            f'<span class="tl-inline-ico" style="color:#047857;">{fi("check-circle")}<span>Đã xác thực SMTP</span></span>',
+            f'<span class="tl-pill tl-pill-ok">{fi("check-circle")}<span>SMTP Đã xác thực sẵn sàng</span></span>',
         )
     if smtp_state == "failed":
         return (
-            "🔴 Lỗi kết nối SMTP",
-            '<span class="tl-pill tl-pill-warn">❌ Xác thực SMTP thất bại</span>',
+            f'<span class="tl-inline-ico" style="color:#dc2626;">{fi("circle-xmark")}<span>Lỗi kết nối SMTP</span></span>',
+            f'<span class="tl-pill tl-pill-warn">{fi("circle-xmark")}<span>Xác thực SMTP thất bại</span></span>',
         )
     return (
-        "🔵 Đã nạp tài khoản SMTP",
-        '<span class="tl-pill tl-pill-ready">🔌 Đã nạp cấu hình SMTP</span>',
+        f'<span class="tl-inline-ico" style="color:#1d4ed8;">{fi("plug-circle-check")}<span>Đã nạp tài khoản SMTP</span></span>',
+        f'<span class="tl-pill tl-pill-ready">{fi("plug-circle-check")}<span>Đã nạp cấu hình SMTP</span></span>',
     )
 
 
@@ -619,12 +629,18 @@ def render_hero_banner(company_name: str, company_addr: str, active_logo_uri: st
                 <div>
                     <div class="tl-eyebrow">{html.escape(company_name)}</div>
                     <div class="tl-title">Hệ thống Tự động Xuất &amp; Phát hành Phiếu lương</div>
-                    <p class="tl-sub">📍 {html.escape(company_addr)} &nbsp;•&nbsp; 🔒 Mã hóa PDF 128&#8209;bit &nbsp;•&nbsp; 🛡️ Đối soát &amp; Chống gửi trùng kỳ lương</p>
+                    <p class="tl-sub">
+                        <span class="tl-inline-ico">{fi("marker")}<span>{html.escape(company_addr)}</span></span>
+                        &nbsp;•&nbsp;
+                        <span class="tl-inline-ico">{fi("lock-alt")}<span>Mã hóa PDF 128&#8209;bit</span></span>
+                        &nbsp;•&nbsp;
+                        <span class="tl-inline-ico">{fi("shield-trust")}<span>Đối soát &amp; Chống gửi trùng kỳ lương</span></span>
+                    </p>
                 </div>
             </div>
             <div class="tl-badges">
                 {smtp_pill_html}
-                <span class="tl-pill tl-pill-neutral">🖥️ Chạy nội bộ an toàn (127.0.0.1)</span>
+                <span class="tl-pill tl-pill-neutral">{fi("computer")}<span>Chạy nội bộ an toàn (127.0.0.1)</span></span>
             </div>
         </div>
         """,
@@ -657,22 +673,22 @@ def render_kpi_cards(slot, *, payroll_period: str, working_df: pd.DataFrame, sel
         f"""
         <div class="tl-kpi-grid">
             <div class="tl-kpi">
-                <div class="tl-kpi-label">📅 Kỳ thanh toán lương</div>
+                <div class="tl-kpi-label">{fi("calendar-days")}<span>Kỳ thanh toán lương</span></div>
                 <div class="tl-kpi-val">{html.escape(str(payroll_period))}</div>
                 <div class="tl-kpi-sub">Đã tách hợp lệ {len(working_df)} nhân sự</div>
             </div>
             <div class="tl-kpi">
-                <div class="tl-kpi-label">👥 Nhân sự đang chọn gửi</div>
+                <div class="tl-kpi-label">{fi("users-alt")}<span>Nhân sự đang chọn gửi</span></div>
                 <div class="tl-kpi-val">{len(selected_df)} / {len(working_df)} người</div>
                 <div class="tl-kpi-sub">Thuộc {max(1, dept_cnt)} bộ phận / văn phòng</div>
             </div>
             <div class="tl-kpi">
-                <div class="tl-kpi-label">💼 Tổng thu nhập (Nhóm chọn)</div>
+                <div class="tl-kpi-label">{fi("briefcase")}<span>Tổng thu nhập (Nhóm chọn)</span></div>
                 <div class="tl-kpi-val">{float(selected_df['GrossIncome'].sum()):,.0f} VNĐ</div>
                 <div class="tl-kpi-sub">BH DN 21.5%: {emp_ins_sum:,.0f} VNĐ</div>
             </div>
             <div class="tl-kpi highlight">
-                <div class="tl-kpi-label">💳 Thực lĩnh chuyển khoản</div>
+                <div class="tl-kpi-label">{fi("wallet")}<span>Thực lĩnh chuyển khoản</span></div>
                 <div class="tl-kpi-val">{float(selected_df['NetPay'].sum()):,.0f} VNĐ</div>
                 <div class="tl-kpi-sub">Số tiền thực nhận sau BH &amp; Thuế TNCN</div>
             </div>

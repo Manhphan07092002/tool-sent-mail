@@ -15,6 +15,41 @@ def validate_email(email: str) -> bool:
     return re.match(pattern, str(email).strip()) is not None
 
 
+def parse_manual_emails(raw_text: str) -> tuple[list[dict], list[str]]:
+    """Parse comma/semicolon/whitespace-separated emails into contact records and invalid tokens."""
+    valid: list[dict] = []
+    invalid: list[str] = []
+    for token in re.split(r"[,;\s\n\r]+", str(raw_text or "").strip()):
+        addr = token.strip()
+        if not addr:
+            continue
+        if validate_email(addr):
+            valid.append({"EmployeeNumber": "", "Name": addr.split("@")[0], "Department": "Nhập tay", "Email": addr})
+        else:
+            invalid.append(addr)
+    return valid, invalid
+
+
+def dedupe_contacts(rows: list[dict]) -> list[dict]:
+    """Deduplicate contact records by lowercase valid email while preserving order."""
+    seen: set[str] = set()
+    out: list[dict] = []
+    for idx, rec in enumerate(rows):
+        mail = str(rec.get("Email", "") or "").strip()
+        if not mail or not validate_email(mail):
+            continue
+        key = mail.lower()
+        if key in seen:
+            continue
+        seen.add(key)
+        item = dict(rec)
+        item["_row_idx"] = idx
+        item["Email"] = mail
+        item["Name"] = str(rec.get("Name", "") or "").strip() or mail.split("@")[0]
+        out.append(item)
+    return out
+
+
 def validate_excel_data(df: pd.DataFrame, required_columns: List[str]) -> Tuple[bool, List[str]]:
     """
     Validate mapped payroll DataFrame structure and critical fields.

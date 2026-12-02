@@ -25,6 +25,7 @@ from utils.email_sender import (
     open_smtp,
     run_custom_email_batch,
     run_payslip_batch,
+    run_test_payslip_emails,
 )
 from utils.excel_handler import list_excel_sheets, load_contact_roster, load_excel_file
 from utils.history_store import (
@@ -52,7 +53,13 @@ from utils.pdf_generator import (
     create_summary_pdf,
     generate_pdf_password,
 )
-from utils.validators import audit_payroll_rows, validate_excel_data
+from utils.temp_storage import build_zip_bytes, cleanup_temp_dir, make_temp_dir
+from utils.validators import (
+    audit_payroll_rows,
+    dedupe_contacts,
+    parse_manual_emails,
+    validate_excel_data,
+)
 
 
 def _sample_row(**overrides):
@@ -1088,6 +1095,151 @@ class PayslipAutomationTests(unittest.TestCase):
         self.assertEqual(len(r_csv), 1)
         self.assertEqual(r_csv.loc[0, "Name"], "Lê Thị Hoa")
         self.assertEqual(r_csv.loc[0, "Email"], "hoa@tranlecorp.com.vn")
+
+    def test_extracted_temp_storage_contacts_and_test_email_runner(self):
+        import zipfile
+
+        valid, invalid = parse_manual_emails("a@tranlecorp.com.vn, bad-mail; B@GMAIL.COM\n")
+        self.assertEqual([r["Email"] for r in valid], ["a@tranlecorp.com.vn", "B@GMAIL.COM"])
+        self.assertEqual(invalid, ["bad-mail"])
+
+        deduped = dedupe_contacts([
+            {"Name": "", "Email": "A@tranlecorp.com.vn"},
+            {"Name": "Duplicate", "Email": "a@tranlecorp.com.vn"},
+            {"Name": "Invalid", "Email": "not-an-email"},
+        ])
+        self.assertEqual(len(deduped), 1)
+        self.assertEqual(deduped[0]["Name"], "A")
+        self.assertEqual(deduped[0]["_row_idx"], 0)
+
+        td = make_temp_dir()
+        self.assertTrue(Path(td).is_dir())
+        sample_pdf = Path(td) / "sample.pdf"
+        sample_pdf.write_bytes(b"%PDF-1.4\n")
+        z_bytes = build_zip_bytes([sample_pdf, Path(td) / "missing.pdf"])
+        with zipfile.ZipFile(io.BytesIO(z_bytes)) as zf:
+            self.assertEqual(zf.namelist(), ["sample.pdf"])
+        cleanup_temp_dir(td)
+        self.assertFalse(Path(td).exists())
+
+        df = pd.DataFrame([_sample_row(PayrollPeriod="THÁNG 11/2026")])
+        fail_sender = MagicMock()
+        fail_sender.connect.return_value = (False, "Auth failed")
+        outcomes_err, ok_err, _, err_msg = run_test_payslip_emails(
+            df, [(1, 0, "qa@example.com")],
+            use_random_password=True,
+            custom_note="",
+            logo_path=None,
+            company_config={"company_name": "Trần Lê"},
+            email_sender=fail_sender,
+        )
+        self.assertEqual(outcomes_err, [])
+        self.assertEqual(ok_err, 0)
+        self.assertEqual(err_msg, "Auth failed")
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            db_file = Path(tmpdir) / "test_mail.db"
+            ok_sender = MagicMock()
+            ok_sender.connect.return_value = (True, "OK")
+            ok_sender.send_payslip.return_value = (True, "Sent", False)
+            outcomes, ok_cnt, targets, conn_err = run_test_payslip_emails(
+                df, [(1, 0, "qa@example.com")],
+                use_random_password=True,
+                custom_note="Kiểm tra",
+                logo_path=None,
+                company_config={"company_name": "Trần Lê"},
+                email_sender=ok_sender,
+                db_path=db_file,
+            )
+            self.assertEqual(conn_err, "")
+            self.assertEqual(ok_cnt, 1)
+            self.assertEqual(targets, ["qa@example.com"])
+            self.assertEqual(len(outcomes[0]["test_pwd"]), 6)
+            ok_sender.disconnect.assert_called_once()
+            hist = query_history(mode="test", period="THÁNG 11/2026", db_path=db_file)
+            self.assertEqual(len(hist), 1)
+            self.assertEqual(hist.loc[0, "email"], "qa@example.com")
+
+            # Per-row exception in test email runner must not abort subsequent test jobs
+            iso_sender = MagicMock()
+            iso_sender.connect.return_value = (True, "OK")
+            iso_sender.send_payslip.side_effect = [
+                RuntimeError("pdf attach crash"),
+                (True, "Sent 2", False),
+            ]
+            iso_outcomes, iso_ok, iso_targets, iso_err = run_test_payslip_emails(
+                df, [(1, 0, "fail@example.com"), (2, 0, "ok2@example.com")],
+                use_random_password=True,
+                custom_note="",
+                logo_path=None,
+                company_config={"company_name": "Trần Lê"},
+                email_sender=iso_sender,
+                db_path=db_file,
+            )
+            self.assertEqual(iso_err, "")
+            self.assertEqual(iso_ok, 1)
+            self.assertEqual(iso_targets, ["fail@example.com", "ok2@example.com"])
+            self.assertFalse(iso_outcomes[0]["send_ok"])
+            self.assertIn("pdf attach crash", iso_outcomes[0]["send_msg"])
+            self.assertTrue(iso_outcomes[1]["send_ok"])
+            iso_sender.disconnect.assert_called_once()
+
+
+class LauncherLifecycleTests(unittest.TestCase):
+    def test_configure_console_redirects_none_streams_in_gui_mode(self):
+        import sys
+        import launcher
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp_path = Path(tmpdir)
+            orig_log = launcher._LOG_STREAM
+            try:
+                with patch.object(sys, "stdout", None), patch.object(sys, "stderr", None):
+                    launcher._configure_console_utf8(log_dir=tmp_path)
+                    self.assertIsNotNone(sys.stdout)
+                    self.assertIsNotNone(sys.stderr)
+                    print("silent-mode-check")
+                    sys.stdout.flush()
+            finally:
+                if launcher._LOG_STREAM is not None and launcher._LOG_STREAM is not orig_log:
+                    try:
+                        launcher._LOG_STREAM.close()
+                    except Exception:
+                        pass
+                launcher._LOG_STREAM = orig_log
+
+            log_file = tmp_path / "launcher.log"
+            self.assertTrue(log_file.is_file())
+            self.assertIn("silent-mode-check", log_file.read_text(encoding="utf-8"))
+
+    def test_open_when_ready_waits_for_edge_and_shuts_down(self):
+        import launcher
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            port_file = Path(tmpdir) / ".server_port"
+            port_file.write_text("8512", encoding="utf-8")
+            fake_proc = MagicMock()
+
+            with (
+                patch.object(launcher, "_is_streamlit_alive", return_value=True),
+                patch.object(launcher, "_find_edge_executable", return_value=r"C:\Edge\msedge.exe"),
+                patch.object(launcher.subprocess, "Popen", return_value=fake_proc) as popen_mock,
+                patch.object(launcher, "_shutdown_server") as shutdown_mock,
+            ):
+                launcher._open_when_ready(8512, True, port_file, auto_exit=True)
+
+            popen_args = popen_mock.call_args[0][0]
+            self.assertEqual(popen_args[0], r"C:\Edge\msedge.exe")
+            self.assertIn("--app=http://127.0.0.1:8512", popen_args)
+            self.assertTrue(any(arg.startswith("--user-data-dir=") for arg in popen_args))
+            self.assertIn("--disable-background-mode", popen_args)
+            fake_proc.wait.assert_called_once()
+            shutdown_mock.assert_called_once_with(port_file, 8512)
+
+            launcher._cleanup_port_file(port_file, 9999)
+            self.assertTrue(port_file.is_file())
+            launcher._cleanup_port_file(port_file, 8512)
+            self.assertFalse(port_file.exists())
 
 
 if __name__ == "__main__":
