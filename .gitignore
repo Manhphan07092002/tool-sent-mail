@@ -9,7 +9,8 @@ venv/
 env/
 ENV/
 build/
-dist/
+dist/*
+!dist/PayslipAutomation_Setup.exe
 *.egg-info/
 
 # Streamlit
