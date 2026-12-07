@@ -4,6 +4,8 @@ import html
 import mimetypes
 import re
 import smtplib
+import socket
+import ssl
 import tempfile
 import time
 from email.message import EmailMessage
@@ -22,19 +24,167 @@ def open_smtp(
     timeout: int = 15,
     ehlo_domain: str = "",
 ):
-    """Open an SMTP_SSL (port 465) or STARTTLS (port 587) session with a valid FQDN EHLO."""
+    """Open a verified SMTP_SSL (port 465) or STARTTLS (port 587) session with a valid FQDN EHLO."""
     fqdn = ehlo_domain.strip() or (server.strip() if "." in server else "localhost.localdomain")
     use_ssl = (port == 465) if secure is None else bool(secure)
+    ctx = ssl.create_default_context()
     if use_ssl:
-        return smtplib.SMTP_SSL(server, port, local_hostname=fqdn, timeout=timeout)
+        return smtplib.SMTP_SSL(server, port, local_hostname=fqdn, timeout=timeout, context=ctx)
     smtp = smtplib.SMTP(server, port, local_hostname=fqdn, timeout=timeout)
-    smtp.starttls()
+    try:
+        smtp.starttls(context=ctx)
+    except Exception:
+        smtp.close()
+        raise
     return smtp
 
 
 def normalize_smtp_password(password: str, smtp_server: str) -> str:
     """Strip visual spaces only for Gmail App Passwords; preserve custom SMTP passwords."""
     return password.replace(" ", "") if "gmail.com" in smtp_server.lower() else password
+
+
+def _decode_smtp_reply(raw) -> str:
+    txt = raw.decode("utf-8", "replace") if isinstance(raw, (bytes, bytearray)) else str(raw or "")
+    return " ".join(txt.split())
+
+
+def _smtp_code_suffix(code: Optional[int], text: str) -> str:
+    if code and text:
+        return f" (mã {code}: {text})"
+    if code:
+        return f" (mã {code})"
+    return f" ({text})" if text else ""
+
+
+def format_smtp_connect_error(exc: Exception, server: str, port: int) -> str:
+    """Translate SMTP/socket/TLS connection exceptions into clear Vietnamese diagnostics."""
+    if isinstance(exc, smtplib.SMTPAuthenticationError):
+        suf = _smtp_code_suffix(exc.smtp_code, _decode_smtp_reply(exc.smtp_error))
+        return f"Xác thực thất bại — sai tài khoản hoặc mật khẩu SMTP{suf}"
+    if isinstance(exc, ssl.SSLCertVerificationError):
+        return f"Chứng chỉ bảo mật SSL của '{server}' không hợp lệ ({_decode_smtp_reply(exc)})"
+    if isinstance(exc, ssl.SSLError):
+        return (
+            f"Lỗi bảo mật SSL/TLS tới {server}:{port} — kiểm tra lại chế độ SSL (cổng 465) "
+            f"hoặc STARTTLS (cổng 587) ({_decode_smtp_reply(exc)})"
+        )
+    if isinstance(exc, socket.gaierror):
+        return f"Không tìm thấy máy chủ SMTP '{server}' (sai tên miền máy chủ hoặc mất kết nối mạng)"
+    if isinstance(exc, TimeoutError):
+        return f"Hết thời gian chờ kết nối tới {server}:{port} (kiểm tra mạng, tường lửa hoặc cổng SMTP)"
+    if isinstance(exc, ConnectionRefusedError):
+        return f"Máy chủ {server}:{port} từ chối kết nối (kiểm tra lại cổng SMTP)"
+    if isinstance(exc, smtplib.SMTPResponseException):
+        suf = _smtp_code_suffix(exc.smtp_code, _decode_smtp_reply(exc.smtp_error))
+        return f"Máy chủ SMTP {server}:{port} từ chối kết nối{suf}"
+    if isinstance(exc, smtplib.SMTPException):
+        return f"Lỗi giao thức SMTP tại {server}:{port}: {_decode_smtp_reply(exc)}"
+    return f"Lỗi kết nối tới {server}:{port}: {_decode_smtp_reply(exc)}"
+
+
+_SMTP_RECIPIENT_RULES: Tuple[Tuple[Tuple[str, ...], Tuple[int, ...], str], ...] = (
+    (
+        ("unrouteable", "5.1.2", "domain not found", "no mx", "bad destination system"),
+        (),
+        "Tên miền email người nhận '{to}' không tồn tại hoặc không nhận mail",
+    ),
+    (
+        ("5.1.3", "syntax", "badly formatted"),
+        (501,),
+        "Địa chỉ email '{to}' sai cú pháp chuẩn SMTP",
+    ),
+    (
+        ("relay", "not permitted to", "authentication required"),
+        (530,),
+        "Máy chủ từ chối chuyển tiếp email tới '{to}' (kiểm tra xác thực SMTP)",
+    ),
+    (
+        (
+            "no such user", "user unknown", "unknown user", "does not exist", "doesn't exist",
+            "mailbox unavailable", "mailbox not found", "recipient not found", "invalid recipient",
+            "recipient address rejected", "no mailbox", "5.1.1", "5.1.10",
+        ),
+        (),
+        "Hộp thư '{to}' không tồn tại trên máy chủ mail",
+    ),
+)
+
+_SMTP_QUOTA_MARKERS = (
+    "quota", "rate limit", "sending rate", "sending limit", "mail limit",
+    "daily limit", "hourly limit", "too many", "max emails", "per hour",
+    "5.4.5", "4.7.0", "4.7.1",
+)
+
+
+def classify_smtp_delivery_error(
+    exc: Exception, to_email: str, from_address: str = ""
+) -> Tuple[bool, str, bool]:
+    """Translate SMTP send exceptions into (False, exact Vietnamese message, quota_exceeded)."""
+    if isinstance(exc, smtplib.SMTPServerDisconnected):
+        detail = _decode_smtp_reply(exc)
+        if detail and detail.lower() not in ("connection unexpectedly closed", "please run connect() first"):
+            return False, f"Mất kết nối với máy chủ SMTP: {detail}", False
+        return False, "Mất kết nối với máy chủ SMTP trong khi gửi (máy chủ đã đóng phiên kết nối)", False
+    if isinstance(exc, TimeoutError):
+        return False, "Hết thời gian chờ phản hồi từ máy chủ SMTP khi gửi email", False
+
+    code: Optional[int] = None
+    if isinstance(exc, smtplib.SMTPRecipientsRefused):
+        code, raw = next(iter(exc.recipients.values()), (None, ""))
+        text = _decode_smtp_reply(raw)
+    elif isinstance(exc, smtplib.SMTPResponseException):
+        code, text = exc.smtp_code, _decode_smtp_reply(exc.smtp_error)
+    else:
+        text = _decode_smtp_reply(exc)
+        prefix = "Lỗi SMTP" if isinstance(exc, smtplib.SMTPException) else "Lỗi gửi email"
+        return False, f"{prefix}: {text}", False
+
+    low = text.lower()
+    suf = _smtp_code_suffix(code, text)
+    is_rcpt = isinstance(exc, smtplib.SMTPRecipientsRefused)
+    is_sender = isinstance(exc, smtplib.SMTPSenderRefused)
+
+    if any(m in low for m in ("5.3.4", "message size", "size limit", "too large", "too big", "exceeds fixed")) or (
+        code == 552 and "size" in low
+    ):
+        return False, f"Dung lượng email/file PDF vượt giới hạn cho phép của máy chủ{suf}", False
+
+    if any(
+        m in low
+        for m in ("5.2.2", "mailbox full", "mailbox is full", "mailbox quota", "over quota", "blocks limit", "inode limit")
+    ) or (is_rcpt and code == 552):
+        return False, f"Hộp thư người nhận '{to_email}' đã đầy bộ nhớ{suf}", False
+
+    if any(m in low for m in _SMTP_QUOTA_MARKERS) or (
+        is_sender and code in (450, 554) and not any(m in low for m in ("verify", "access denied", "not owned", "domain"))
+    ):
+        return False, f"VƯỢT HẠN MỨC: Đã chạm giới hạn gửi email của máy chủ{suf}", True
+
+    if any(m in low for m in ("disabled", "suspended", "inactive", "5.2.1")) and (is_rcpt or code in (550, 553)):
+        return False, f"Hộp thư người nhận '{to_email}' đang bị khóa hoặc vô hiệu hóa{suf}", False
+
+    for markers, codes, template in _SMTP_RECIPIENT_RULES:
+        if any(m in low for m in markers) or (code in codes):
+            return False, f"{template.format(to=to_email)}{suf}", False
+
+    if is_sender or ("sender" in low and any(m in low for m in ("rejected", "verify", "denied", "not owned"))):
+        sender_lbl = f" '{from_address}'" if from_address else ""
+        return False, f"Máy chủ từ chối địa chỉ người gửi{sender_lbl}{suf}", False
+
+    if any(
+        m in low
+        for m in ("spam", "blacklist", "blocklist", "blocked", "prohibition", "policy", "spf", "dkim", "dmarc", "5.7.")
+    ):
+        return False, f"Email bị máy chủ chặn theo chính sách bảo mật/chống spam{suf}", False
+
+    if is_rcpt:
+        return False, f"Máy chủ mail từ chối địa chỉ người nhận '{to_email}'{suf}", False
+
+    if code and 400 <= code < 500:
+        return False, f"Máy chủ mail tạm thời bận hoặc từ chối tạm thời, có thể thử gửi lại sau{suf}", False
+
+    return False, f"Máy chủ SMTP từ chối gửi email{suf}", False
 
 
 class EmailSender:
@@ -48,14 +198,14 @@ class EmailSender:
         smtp_port: int = 465,
         smtp_secure: Optional[bool] = None,
         from_address: Optional[str] = None,
-        sender_name: str = "Phòng HCNS",
+        sender_name: str = "Phòng Kế toán",
     ):
         self.email = email
         self.smtp_server = smtp_server
         self.smtp_port = smtp_port
         self.smtp_secure = (smtp_port == 465) if smtp_secure is None else bool(smtp_secure)
         self.from_address = (from_address or email).strip()
-        self.sender_name = sender_name.strip() or "Phòng HCNS"
+        self.sender_name = sender_name.strip() or "Phòng Kế toán"
         self.sender_domain = (
             self.from_address.split("@", 1)[1]
             if "@" in self.from_address
@@ -66,6 +216,7 @@ class EmailSender:
 
     def connect(self) -> Tuple[bool, str]:
         """Establish SMTP/SMTPS connection and authenticate."""
+        self.disconnect()
         try:
             self.smtp = open_smtp(
                 self.smtp_server,
@@ -75,12 +226,9 @@ class EmailSender:
             )
             self.smtp.login(self.email, self.password)
             return True, "Kết nối thành công"
-        except smtplib.SMTPAuthenticationError:
-            return False, "Xác thực thất bại. Vui lòng kiểm tra tài khoản và mật khẩu SMTP."
-        except smtplib.SMTPException as e:
-            return False, f"Lỗi SMTP: {str(e)}"
         except Exception as e:
-            return False, f"Lỗi kết nối: {str(e)}"
+            self.disconnect()
+            return False, format_smtp_connect_error(e, self.smtp_server, self.smtp_port)
 
     def disconnect(self):
         """Close SMTP connection."""
@@ -93,7 +241,7 @@ class EmailSender:
 
     def _create_message(self, *, to_email: str, subject: str) -> EmailMessage:
         clean_subj = re.sub(r"[\r\n]+", " ", str(subject or "")).strip()
-        clean_sender = re.sub(r"[\r\n]+", " ", str(self.sender_name or "")).strip() or "Phòng HCNS"
+        clean_sender = re.sub(r"[\r\n]+", " ", str(self.sender_name or "")).strip() or "Phòng Kế toán"
         clean_to = re.sub(r"[\r\n]+", "", str(to_email or "")).strip()
         msg = EmailMessage()
         msg["Subject"] = clean_subj
@@ -143,21 +291,12 @@ class EmailSender:
         try:
             refused = self._send_with_retry(msg, to_email)
             if refused:
-                return False, f"Máy chủ từ chối người nhận {to_email}: {refused}", False
+                return classify_smtp_delivery_error(
+                    smtplib.SMTPRecipientsRefused(refused), to_email, self.from_address
+                )
             return True, f"Đã gửi tới {to_email}", False
-        except (smtplib.SMTPSenderRefused, smtplib.SMTPDataError, smtplib.SMTPRecipientsRefused) as e:
-            raw_msg = str(e)
-            error_msg = raw_msg.lower()
-            quota_markers = ("quota", "limit", "too many", "rate", "5.4.5", "4.7.0", "4.7.1")
-            if any(marker in error_msg for marker in quota_markers) or (
-                isinstance(e, smtplib.SMTPSenderRefused) and ("554" in raw_msg or "450" in raw_msg)
-            ):
-                return False, "VƯỢT HẠN MỨC: Đã chạm giới hạn gửi email của máy chủ", True
-            return False, f"Lỗi SMTP: {raw_msg}", False
-        except smtplib.SMTPException as e:
-            return False, f"Lỗi SMTP: {str(e)}", False
         except Exception as e:
-            return False, f"Lỗi: {str(e)}", False
+            return classify_smtp_delivery_error(e, to_email, self.from_address)
 
     def send_payslip(
         self,
@@ -206,14 +345,14 @@ class EmailSender:
         dept_line_txt = f"Bộ phận / Chức vụ: {dept_pos}\n" if dept_pos else ""
         plain_body = (
             f"Kính gửi {name},\n\n"
-            f"Phòng Hành chính Nhân sự gửi bạn phiếu lương kỳ {period} trong file PDF đính kèm.\n\n"
+            f"Phòng Kế toán gửi bạn phiếu lương kỳ {period} trong file PDF đính kèm.\n\n"
             f"{emp_line_txt}"
             f"{dept_line_txt}"
             f"Kỳ thanh toán: {period}\n\n"
             f"{pwd_text}"
             f"{note_text}"
             "Vui lòng kiểm tra kỹ thông tin; nếu có thắc mắc hoặc sai sót, hãy phản hồi lại email này "
-            "hoặc liên hệ Phòng Hành chính Nhân sự.\n\n"
+            "hoặc liên hệ Phòng Kế toán.\n\n"
             "Trân trọng,\n"
             f"{self.sender_name}"
         )
@@ -254,14 +393,14 @@ class EmailSender:
         note_html = (
             '<div style="margin:16px 0;padding:14px 16px;background:#f8fafc;border:1px solid #e2e8f0;'
             'border-radius:8px;color:#1e293b;font-size:13.5px;">'
-            '<div style="font-weight:700;color:#0f172a;margin-bottom:4px;">📌 Thông báo từ Phòng HCNS</div>'
+            '<div style="font-weight:700;color:#0f172a;margin-bottom:4px;">📌 Thông báo từ Phòng Kế toán</div>'
             f'{html.escape(clean_note).replace(chr(10), "<br>")}'
             '</div>'
             if clean_note else ""
         )
         inner_html = (
             f'<p style="margin:0 0 12px 0;">Kính gửi <strong>{esc_name}</strong>,</p>'
-            f'<p style="margin:0 0 16px 0;">Phòng Hành chính Nhân sự trân trọng gửi bạn phiếu thanh toán lương kỳ <strong>{esc_period}</strong> trong file PDF đính kèm.</p>'
+            f'<p style="margin:0 0 16px 0;">Phòng Kế toán trân trọng gửi bạn phiếu thanh toán lương kỳ <strong>{esc_period}</strong> trong file PDF đính kèm.</p>'
             '<div style="margin:16px 0;padding:4px 16px;background:#f8fafc;border:1px solid #e2e8f0;border-radius:8px;">'
             '<table role="presentation" cellpadding="0" cellspacing="0" width="100%" style="font-size:13.5px;border-collapse:collapse;">'
             f'{meta_rows_html}</table></div>'
@@ -270,7 +409,7 @@ class EmailSender:
             '<p style="margin:16px 0 0 0;font-size:13.5px;color:#475569;">'
             'Vui lòng kiểm tra kỹ thông tin chi tiết trên phiếu lương. Thông tin tiền lương mang tính bảo mật cá nhân; '
             f'nếu có thắc mắc hoặc cần đối soát, vui lòng phản hồi trực tiếp email này (<a href="mailto:{esc_reply}" style="color:#2563eb;text-decoration:none;font-weight:600;">{esc_reply}</a>) '
-            'hoặc liên hệ Phòng Hành chính Nhân sự.</p>'
+            'hoặc liên hệ Phòng Kế toán.</p>'
             '<p style="margin:20px 0 0 0;color:#334155;">Trân trọng,<br>'
             f'<strong style="color:#0f172a;">{esc_sender}</strong></p>'
         )
@@ -367,19 +506,12 @@ def run_payslip_batch(
 
     def _safe_record(row_item, pwd_val: Optional[str], *, mode: str, status_val: str, detail_val: str) -> str:
         try:
-            raw_net = row_item.get("NetPay", 0.0) if hasattr(row_item, "get") else row_item["NetPay"]
-            try:
-                net_val = 0.0 if raw_net is None else float(raw_net)
-            except (TypeError, ValueError):
-                net_val = 0.0
-            if net_val != net_val:  # NaN -> 0.0 so SQLite record_sent never fails on empty/NaN NetPay
-                net_val = 0.0
             record_sent(
                 payroll_period=row_item["PayrollPeriod"],
                 emp_no=row_item["EmployeeNumber"],
                 name=row_item["Name"],
                 email=row_item["Email"],
-                net_pay=net_val,
+                net_pay=row_item.get("NetPay", 0.0) if hasattr(row_item, "get") else row_item["NetPay"],
                 pdf_password=pwd_val or "",
                 db_path=db_path,
                 dispatch_mode=mode,
@@ -503,12 +635,12 @@ def render_custom_email_content(
     body_text: str,
 ) -> Tuple[str, str, str, str]:
     """Interpolate {name}/{email} tokens and build escaped corporate HTML for custom emails."""
-    final_subject = _interpolate_tokens(subject, recipient_name, recipient_email).strip() or "Thông báo từ Phòng HCNS"
+    final_subject = _interpolate_tokens(subject, recipient_name, recipient_email).strip() or "Thông báo từ Phòng Kế toán"
     final_header = _interpolate_tokens(header_title, recipient_name, recipient_email).strip() or final_subject
     final_body = _interpolate_tokens(body_text, recipient_name, recipient_email).strip()
 
     esc_body = html.escape(final_body).replace("\r\n", "\n").replace("\n", "<br>")
-    esc_sender = html.escape(sender_name or "Phòng HCNS")
+    esc_sender = html.escape(sender_name or "Phòng Kế toán")
     esc_reply = html.escape(reply_to or "")
     reply_line = (
         f'<p style="margin:18px 0 0 0;font-size:12.5px;color:#64748b;">'
@@ -522,7 +654,7 @@ def render_custom_email_content(
     )
     html_body = EmailSender._build_html_shell(
         header_title=final_header,
-        eyebrow=sender_name or "Phòng HCNS",
+        eyebrow=sender_name or "Phòng Kế toán",
         inner_html=inner_html,
         footer_note="Thông báo nội bộ — Phát hành từ Hệ thống Email Trần Lê.",
     )
@@ -574,9 +706,9 @@ def run_custom_email_batch(
                         "Status": "Vượt hạn mức",
                         "Message": "Đã chạm giới hạn gửi email của máy chủ - chưa gửi",
                     })
-                    for rem in items[step_i + 1:]:
+                    for rem_i, rem in enumerate(items[step_i + 1:], start=step_i + 1):
                         results.append({
-                            "_row_idx": rem.get("_row_idx", -1),
+                            "_row_idx": rem.get("_row_idx", rem_i),
                             "Name": str(rem.get("Name", "") or "Không rõ"),
                             "Email": str(rem.get("Email", "") or ""),
                             "Status": "Vượt hạn mức",
@@ -656,7 +788,7 @@ def run_test_payslip_emails(
                             emp_no=sample_row["EmployeeNumber"],
                             name=sample_row["Name"],
                             email=target_addr,
-                            net_pay=float(sample_row["NetPay"]),
+                            net_pay=sample_row.get("NetPay", 0.0),
                             pdf_password=test_pwd or "",
                             db_path=db_path,
                             dispatch_mode="test",

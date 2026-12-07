@@ -8,12 +8,17 @@ import streamlit.components.v1 as components
 
 import config.constants as constants
 from ui.cache import cached_known_contacts, db_cache_sig, run_broadcast_with_progress
-from ui.components.directory_table import render_modern_directory
+from ui.components.directory_table import (
+    render_failed_recipients_editor,
+    render_modern_directory,
+    validate_recipient_email_edits,
+)
 from ui.dialogs import open_confirm_broadcast_dialog, open_contact_form_dialog
 from ui.icons import fi, sec_heading
 from ui.state import PayrollContext
 from utils import history_store, validators
 from utils.email_sender import render_custom_email_content
+from utils.excel_handler import export_contacts_excel_bytes
 
 
 def _select_recipients(ctx: PayrollContext) -> tuple[str, list[dict], list[str]]:
@@ -127,10 +132,11 @@ def _select_recipients(ctx: PayrollContext) -> tuple[str, list[dict], list[str]]
                             f"Phát hiện **{len(missing_t1)}** nhân sự ở Tab 1 chưa có trong Danh bạ Công ty lưu sẵn."
                         )
                         if syn_c2.button("Đồng bộ thêm từ Tab 1", width="stretch", key="bc_sync_tab1"):
-                            added, updated = history_store.upsert_contacts(missing_t1)
+                            cnt = history_store.upsert_company_contacts(missing_t1)
+                            history_store.log_activity("Cập nhật danh bạ", f"Đồng bộ {cnt} nhân sự mới từ Tab 1")
                             st.session_state.dir_rev = st.session_state.get("dir_rev", 0) + 1
-                            st.session_state.bc_dir_ok = f"Đã đồng bộ từ Tab 1 (+{added} mới, cập nhật {updated})."
-                            st.rerun(scope="fragment")
+                            st.session_state.bc_dir_ok = f"Đã đồng bộ thêm {cnt} nhân sự từ Tab 1 vào Danh bạ."
+                            st.rerun()
             with st.container(key="tl_exp_bc_dir"):
                 with st.expander(f"Xem & Quản lý Danh bạ Công ty — Thêm / Sửa / Xóa ({len(base_roster_df)} người)", expanded=False):
                     render_modern_directory(base_roster_df, tab1_recs, selection_for_send=False)
@@ -154,6 +160,10 @@ def _render_broadcast_results(comp_disp: str) -> None:
     bc_res_df = st.session_state.broadcast_results
     with st.container(key="tl_exp_bc_res"):
         with st.expander("Kết quả Gửi Mail Thông báo", expanded=True):
+            bc_retry_flash = st.session_state.pop("bc_retry_flash_err", None)
+            if bc_retry_flash:
+                st.error(bc_retry_flash)
+
             r1, r2 = st.columns(2)
             r1.metric("Đã gửi", int((bc_res_df["Status"] == "Đã gửi").sum()))
             r2.metric("Lỗi / Vượt hạn mức", int((bc_res_df["Status"] != "Đã gửi").sum()))
@@ -165,37 +175,95 @@ def _render_broadcast_results(comp_disp: str) -> None:
             retry_bc_rows = bc_res_df[bc_res_df["Status"] != "Đã gửi"]
             bp = st.session_state.get("broadcast_params") or {}
             if not retry_bc_rows.empty and bp.get("recipients"):
-                if st.button(f"Chỉ gửi lại {len(retry_bc_rows)} người bị lỗi / vượt hạn mức", type="primary", width="stretch", key="btn_bc_retry"):
-                    retry_targets = [
-                        {"_row_idx": int(r["_row_idx"]), "Name": r["Name"], "Email": r["Email"]}
-                        for _, r in retry_bc_rows.iterrows()
-                    ]
-                    ret_list, _, ret_err = run_broadcast_with_progress(
-                        retry_targets,
-                        subject=bp["subject"],
-                        header_title=bp["header_title"],
-                        body_text=bp["body_text"],
-                        sender_label=bp.get("sender_label", ""),
-                        attachments=bp.get("attachments", []),
-                        send_delay_sec=float(bp.get("send_delay_sec", 0.5)),
-                        comp_name=comp_disp,
+                bc_retry_rev = int(st.session_state.get("bc_retry_rev", 0))
+                ed_bc = render_failed_recipients_editor(
+                    retry_bc_rows,
+                    name_col="Name",
+                    name_label="Người nhận",
+                    editor_key=f"bc_failed_editor_{bc_retry_rev}_{len(retry_bc_rows)}",
+                    hint_target="Danh bạ Công ty",
+                )
+                bc_indices = [int(v) for v in ed_bc["orig_indices"]]
+                bc_names = ed_bc["orig_names"]
+                bc_new_mails = ed_bc["new_emails"]
+                bc_chosen_pos = ed_bc["chosen_pos"]
+                bc_changed = {int(k): v for k, v in ed_bc["chosen_changed"].items()}
+                bc_btn_lbl = (
+                    f"Cập nhật {len(bc_changed)} Email & Gửi lại ({len(bc_chosen_pos)} người)"
+                    if bc_changed
+                    else f"Chỉ gửi lại {len(bc_chosen_pos)} người bị lỗi / vượt hạn mức"
+                )
+                if st.button(bc_btn_lbl, type="primary", width="stretch", disabled=not bc_chosen_pos, key="btn_bc_retry"):
+                    bc_errs = validate_recipient_email_edits(
+                        target_positions=bc_chosen_pos,
+                        orig_indices=bc_indices,
+                        orig_names=bc_names,
+                        new_emails=bc_new_mails,
+                        changed_map=bc_changed,
+                        full_df=bc_res_df,
+                        index_col="_row_idx",
                     )
-                    if ret_err:
-                        st.error(ret_err)
-                    elif ret_list is not None:
+                    if bc_errs:
+                        st.error("**Vui lòng kiểm tra lại Email vừa sửa:**\n" + "\n".join(bc_errs))
+                    else:
                         upd_bc = bc_res_df.copy()
-                        for it in ret_list:
-                            m = upd_bc["Email"].str.lower() == str(it["Email"]).lower()
-                            for ck, vk in it.items():
-                                upd_bc.loc[m, ck] = vk
-                        st.session_state.broadcast_results = upd_bc
-                        ret_ok = sum(1 for it in ret_list if it.get("Status") == "Đã gửi")
-                        history_store.log_activity(
-                            "Gửi bù thông báo",
-                            f"Gửi lại {ret_ok}/{len(ret_list)} người thành công — {bp['subject']}",
-                            status="Thành công" if ret_ok == len(ret_list) else "Cảnh báo",
+                        if bc_changed:
+                            for r_i, (old_m, new_m) in bc_changed.items():
+                                upd_bc.loc[upd_bc["_row_idx"] == r_i, "Email"] = new_m
+                                history_store.replace_contact_email(old_m, new_m)
+                            for idx_p, rec_item in enumerate(bp.get("recipients", [])):
+                                r_key = int(rec_item.get("_row_idx", idx_p))
+                                if r_key in bc_changed:
+                                    rec_item["Email"] = bc_changed[r_key][1]
+                            st.session_state.broadcast_results = upd_bc
+                            st.session_state.dir_rev = int(st.session_state.get("dir_rev", 0)) + 1
+                            st.session_state.bc_retry_rev = bc_retry_rev + 1
+                            st.session_state.bc_contacts_updated = True
+
+                        retry_targets = [
+                            {"_row_idx": bc_indices[p], "Name": bc_names[p], "Email": bc_new_mails[p]}
+                            for p in bc_chosen_pos
+                        ]
+                        ret_list, _, ret_err = run_broadcast_with_progress(
+                            retry_targets,
+                            subject=bp["subject"],
+                            header_title=bp["header_title"],
+                            body_text=bp["body_text"],
+                            sender_label=bp.get("sender_label", ""),
+                            attachments=bp.get("attachments", []),
+                            send_delay_sec=float(bp.get("send_delay_sec", 0.5)),
+                            comp_name=comp_disp,
                         )
-                        st.rerun()
+                        if ret_err:
+                            if bc_changed:
+                                st.session_state.bc_retry_flash_err = ret_err
+                                st.rerun()
+                            st.error(ret_err)
+                        elif ret_list is not None:
+                            for it in ret_list:
+                                m = upd_bc["_row_idx"] == it["_row_idx"]
+                                for ck, vk in it.items():
+                                    upd_bc.loc[m, ck] = vk
+                            st.session_state.broadcast_results = upd_bc
+                            ret_ok = sum(1 for it in ret_list if it.get("Status") == "Đã gửi")
+                            history_store.log_activity(
+                                "Gửi bù thông báo",
+                                f"Gửi lại {ret_ok}/{len(ret_list)} người thành công — {bp['subject']}",
+                                status="Thành công" if ret_ok == len(ret_list) else "Cảnh báo",
+                            )
+                            st.rerun()
+
+            if st.session_state.get("bc_contacts_updated"):
+                latest_contacts = history_store.list_known_contacts()
+                if not latest_contacts.empty:
+                    st.download_button(
+                        "Tải Danh bạ Email Công ty đã cập nhật (.xlsx)",
+                        data=lambda df_c=latest_contacts, cn=comp_disp: export_contacts_excel_bytes(df_c, cn),
+                        file_name="danh_ba_email_cong_ty.xlsx",
+                        mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                        width="stretch",
+                        key="bc_dl_updated_xlsx",
+                    )
 
             d1, d2 = st.columns(2)
             d1.download_button(
@@ -208,6 +276,8 @@ def _render_broadcast_results(comp_disp: str) -> None:
             )
             if d2.button("Xóa kết quả thông báo", width="stretch", key="btn_bc_clear"):
                 st.session_state.broadcast_results = None
+                st.session_state.broadcast_params = {}
+                st.session_state.bc_contacts_updated = False
                 st.rerun()
 
 
@@ -223,12 +293,12 @@ def render_broadcast_tab(ctx: PayrollContext) -> None:
         with h1:
             bc_header = st.text_input(
                 "Header đầu thư (Dòng tiêu đề lớn nổi bật bên trong Email)",
-                value="THÔNG BÁO TỪ PHÒNG HÀNH CHÍNH NHÂN SỰ",
+                value="THÔNG BÁO TỪ PHÒNG KẾ TOÁN",
                 key="bc_header_input",
             )
             bc_sender_label = st.text_input(
                 "Tên người gửi hiển thị",
-                value=f"Phòng HCNS - {comp_disp}",
+                value=f"Phòng Kế toán - {comp_disp}",
                 key="bc_sender_input",
             )
         with h2:
@@ -251,7 +321,7 @@ def render_broadcast_tab(ctx: PayrollContext) -> None:
             "Nội dung Email (hỗ trợ biến `{name}`, `{email}` và xuống dòng tự nhiên)",
             value=(
                 "Kính gửi {name},\n\n"
-                "Phòng Hành chính Nhân sự xin thông báo đến Anh/Chị nội dung sau:\n"
+                "Phòng Kế toán xin thông báo đến Anh/Chị nội dung sau:\n"
                 "- ...\n\n"
                 "Anh/Chị vui lòng theo dõi và phối hợp thực hiện.\n"
                 "Nếu có thắc mắc, xin vui lòng phản hồi trực tiếp lại email này."
@@ -270,7 +340,7 @@ def render_broadcast_tab(ctx: PayrollContext) -> None:
         p_subj, _, _, p_html = render_custom_email_content(
             recipient_name=sample_rec["Name"],
             recipient_email=sample_rec["Email"],
-            sender_name=bc_sender_label or f"Phòng HCNS - {comp_disp}",
+            sender_name=bc_sender_label or f"Phòng Kế toán - {comp_disp}",
             reply_to=st.session_state.smtp_from or st.session_state.smtp_email,
             subject=bc_subject,
             header_title=bc_header,

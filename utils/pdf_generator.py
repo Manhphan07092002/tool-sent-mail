@@ -72,12 +72,27 @@ def has_unicode_pdf_font() -> bool:
 
 
 def get_safe(row, col, default=0):
-    """Safely get value from DataFrame row or dict."""
+    """Safely get value from DataFrame row or dict, treating None/blank/NaN as default."""
     try:
         val = row[col]
-        return default if val is None or val == "" else val
     except KeyError:
         return default
+    if val is None:
+        return default
+    try:
+        if val != val or val == "":
+            return default
+    except TypeError:
+        return default
+    return val
+
+
+@lru_cache(maxsize=8)
+def _load_logo(logo_path: str, mtime_ns: int) -> tuple[ImageReader, int, int]:
+    _ = mtime_ns
+    reader = ImageReader(logo_path)
+    iw, ih = reader.getSize()
+    return reader, iw, ih
 
 
 def _fit_text(text: str, font_name: str, font_size: float, max_w: float) -> str:
@@ -115,15 +130,17 @@ def _draw_company_letterhead(
     comp_upper = company_name.upper()
     c.setFillColor(_C_TEXT)
 
+    logo_src = None
     draw_w, draw_h = 0.0, 0.0
     if logo_path and os.path.exists(logo_path):
         try:
-            iw, ih = ImageReader(logo_path).getSize()
+            logo_src, iw, ih = _load_logo(logo_path, os.stat(logo_path).st_mtime_ns)
             if iw > 0 and ih > 0:
                 scale = min(115.0 / iw, 36.0 / ih)
                 draw_w, draw_h = iw * scale, ih * scale
         except Exception:
-            draw_w, draw_h = 100.0, 36.0
+            logo_src = None
+            draw_w, draw_h = 0.0, 0.0
 
     name_w = pdfmetrics.stringWidth(comp_upper, font_bold, 11.5)
     addr_w = pdfmetrics.stringWidth(company_address, font_reg, 8.5) if company_address else 0.0
@@ -137,7 +154,7 @@ def _draw_company_letterhead(
     if draw_w > 0:
         logo_y = top_y - (block_h + draw_h) / 2
         c.drawImage(
-            logo_path,
+            logo_src,
             start_x,
             logo_y,
             draw_w,
@@ -219,7 +236,7 @@ def create_payslip_pdf(row, output_dir, logo_path=None, company_config=None, pdf
     footer_text = cfg.get("footer_text") or (
         "Chi tiết thu nhập, bảo hiểm và thuế TNCN trong kỳ lương được thể hiện ở trên "
         "(Thực lĩnh chuyển khoản được làm tròn đến hàng nghìn đồng). "
-        "Vui lòng kiểm tra kỹ; nếu có thắc mắc hoặc sai sót, hãy liên hệ Phòng HCNS / Kế toán ngay."
+        "Vui lòng kiểm tra kỹ; nếu có thắc mắc hoặc sai sót, hãy liên hệ Phòng Kế toán ngay."
     )
     document_id = cfg.get("document_id", "")
     effectivity_date = cfg.get("effectivity_date", "")
@@ -367,8 +384,7 @@ def create_payslip_pdf(row, output_dir, logo_path=None, company_config=None, pdf
         c.setFillColor(_C_MUTED if is_subitem else _C_TEXT)
         c.setFont(f_name, f_size)
         c.drawString(earnings_left + 7, y_e + 4.5, _fit_text(label, f_name, f_size, max_earn_lbl_w))
-        amt_str = f"({amt:,.0f})" if (is_subitem and amt > 0) else f"{amt:,.0f}"
-        c.drawRightString(earnings_right - 8, y_e + 4.5, amt_str)
+        c.drawRightString(earnings_right - 8, y_e + 4.5, f"{amt:,.0f}")
 
     c.line(earnings_right - amt_col_w, earn_bottom, earnings_right - amt_col_w, y)
     c.setStrokeColor(_C_BORDER_OUTER)

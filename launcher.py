@@ -20,34 +20,8 @@ import config.constants as _constants
 
 HOST = "127.0.0.1"
 DEFAULT_PORT = 8501
-APP_MUTEX_NAMES = ("TranLePayslipAutomationMutex", r"Global\TranLePayslipAutomationMutex")
 _DIRECT_OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
-_MUTEX_HANDLES: list[int] = []
 _LOG_STREAM: object | None = None
-
-
-def _acquire_app_mutex() -> None:
-    """Hold session and global OS mutexes only for frozen EXE runs."""
-    if sys.platform == "win32" and getattr(sys, "frozen", False):
-        import ctypes
-
-        for name in APP_MUTEX_NAMES:
-            handle = ctypes.windll.kernel32.CreateMutexW(None, False, name)
-            if handle:
-                _MUTEX_HANDLES.append(handle)
-
-
-def _release_app_mutex() -> None:
-    """Close held OS mutex handles before exiting."""
-    if sys.platform == "win32" and _MUTEX_HANDLES:
-        import ctypes
-
-        while _MUTEX_HANDLES:
-            handle = _MUTEX_HANDLES.pop()
-            try:
-                ctypes.windll.kernel32.CloseHandle(handle)
-            except Exception:
-                pass
 
 
 def _configure_console_utf8(log_dir: Path | None = None) -> None:
@@ -115,9 +89,14 @@ def _register_port_file(port_file: Path, port: int) -> None:
 
 
 def _shutdown_server(port_file: Path, port: int) -> None:
-    """Release port lock/mutexes and terminate the background server process."""
+    """Clean up temp directories, release port lock, and terminate the background server process."""
+    try:
+        from utils.temp_storage import _cleanup_on_exit
+
+        _cleanup_on_exit()
+    except Exception:
+        pass
     _cleanup_port_file(port_file, port)
-    _release_app_mutex()
     for stream in (sys.stdout, sys.stderr):
         try:
             if stream is not None:
@@ -274,7 +253,6 @@ def main() -> None:
     (_constants.APP_DIR / "payslips").mkdir(parents=True, exist_ok=True)
     db_file = _constants.APP_DIR / "payslip_history.db"
     port = _find_free_port(DEFAULT_PORT)
-    _acquire_app_mutex()
     _register_port_file(port_file, port)
     url = f"http://{HOST}:{port}"
     app_script = str(_constants.BUNDLE_DIR / "app.py")

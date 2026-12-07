@@ -30,7 +30,6 @@ from utils.email_sender import (
 from utils.excel_handler import list_excel_sheets, load_contact_roster, load_excel_file
 from utils.history_store import (
     delete_company_contacts,
-    delete_history_records,
     export_db_bytes,
     get_db_stats,
     get_sent_emails_for_period,
@@ -42,10 +41,10 @@ from utils.history_store import (
     query_activity_logs,
     query_history,
     record_sent,
-    snapshot_db_bytes,
     unlock_history_records,
     update_company_contacts,
     upsert_company_contacts,
+    vn_matches,
 )
 from utils.pdf_generator import (
     create_payslip_pdf,
@@ -304,18 +303,27 @@ class PayslipAutomationTests(unittest.TestCase):
         self.assertTrue(audit_payroll_rows(df).empty)
 
     def test_smtp_ssl_vs_starttls_and_rfc5322_external_headers(self):
+        import ssl
+
         with patch("utils.email_sender.smtplib.SMTP_SSL") as mock_ssl:
             open_smtp("mail.tranlecorp.com.vn", 465, secure=True, ehlo_domain="tranlecorp.com.vn")
-            mock_ssl.assert_called_once_with(
-                "mail.tranlecorp.com.vn", 465, local_hostname="tranlecorp.com.vn", timeout=15
-            )
+            self.assertEqual(mock_ssl.call_count, 1)
+            ssl_args, ssl_kwargs = mock_ssl.call_args
+            self.assertEqual(ssl_args, ("mail.tranlecorp.com.vn", 465))
+            self.assertEqual(ssl_kwargs["local_hostname"], "tranlecorp.com.vn")
+            self.assertEqual(ssl_kwargs["timeout"], 15)
+            self.assertEqual(ssl_kwargs["context"].verify_mode, ssl.CERT_REQUIRED)
+            self.assertTrue(ssl_kwargs["context"].check_hostname)
 
         with patch("utils.email_sender.smtplib.SMTP") as mock_tls:
             open_smtp("smtp.gmail.com", 587, secure=False, ehlo_domain="gmail.com")
             mock_tls.assert_called_once_with(
                 "smtp.gmail.com", 587, local_hostname="gmail.com", timeout=15
             )
-            mock_tls.return_value.starttls.assert_called_once()
+            self.assertEqual(mock_tls.return_value.starttls.call_count, 1)
+            tls_ctx = mock_tls.return_value.starttls.call_args.kwargs["context"]
+            self.assertEqual(tls_ctx.verify_mode, ssl.CERT_REQUIRED)
+            self.assertTrue(tls_ctx.check_hostname)
 
         row = pd.Series(_sample_row())
         rand_pwd = generate_pdf_password(6)
@@ -941,7 +949,7 @@ class PayslipAutomationTests(unittest.TestCase):
             self.assertEqual(stats["activity_count"], 2)
 
             # 6) Safe SQLite online backup snapshot produces an intact restorable DB
-            snap_bytes = snapshot_db_bytes(db_file)
+            snap_bytes = export_db_bytes(db_file)
             restored_db = tmp / "restored.db"
             restored_db.write_bytes(snap_bytes)
             restored_stats = get_db_stats(restored_db)
@@ -1275,7 +1283,10 @@ class LauncherLifecycleTests(unittest.TestCase):
 class AuditRegressionTests(unittest.TestCase):
     def test_deliver_message_quota_vs_user_unknown(self):
         import smtplib
+        import socket
+        import ssl
         from email.message import EmailMessage
+        from utils.email_sender import format_smtp_connect_error
 
         sender = EmailSender("hr@example.com", "secret", smtp_server="smtp.example.com", smtp_port=465, smtp_secure=True)
         msg = EmailMessage()
@@ -1290,12 +1301,83 @@ class AuditRegressionTests(unittest.TestCase):
             ok, detail, quota = sender._deliver_message(msg, "bad@example.com")
             self.assertFalse(ok)
             self.assertFalse(quota)
+            self.assertIn("không tồn tại", detail)
             self.assertIn("550", detail)
 
-        with patch.object(sender, "_send_with_retry", side_effect=smtplib.SMTPRecipientsRefused({"bad@example.com": (550, b"5.1.1 User unknown")})):
-            ok, _, quota = sender._deliver_message(msg, "bad@example.com")
+        with patch.object(
+            sender,
+            "_send_with_retry",
+            side_effect=smtplib.SMTPRecipientsRefused({"thienndd@tranlecorp.com.vn": (550, b"No Such User Here")}),
+        ):
+            ok, detail, quota = sender._deliver_message(msg, "thienndd@tranlecorp.com.vn")
             self.assertFalse(ok)
             self.assertFalse(quota)
+            self.assertEqual(
+                detail,
+                "Hộp thư 'thienndd@tranlecorp.com.vn' không tồn tại trên máy chủ mail (mã 550: No Such User Here)",
+            )
+
+        # Recipient inbox full ("blocks limit exceeded") must NOT falsely trigger sender quota halt
+        with patch.object(
+            sender,
+            "_send_with_retry",
+            side_effect=smtplib.SMTPRecipientsRefused({"full@tranlecorp.com.vn": (552, b"5.2.2 Mailbox is full / blocks limit exceeded")}),
+        ):
+            ok, detail, quota = sender._deliver_message(msg, "full@tranlecorp.com.vn")
+            self.assertFalse(ok)
+            self.assertFalse(quota)
+            self.assertIn("đã đầy bộ nhớ", detail)
+
+        with patch.object(
+            sender,
+            "_send_with_retry",
+            side_effect=smtplib.SMTPRecipientsRefused({"bad@domain.invalid": (550, b"Unrouteable address")}),
+        ):
+            ok, detail, quota = sender._deliver_message(msg, "bad@domain.invalid")
+            self.assertFalse(ok)
+            self.assertFalse(quota)
+            self.assertIn("Tên miền email người nhận", detail)
+
+        # Partial/dict refused return path AND words containing "rate"/"limit" ("corporate", "Hop count limit") must NOT trigger quota halt
+        with patch.object(
+            sender,
+            "_send_with_retry",
+            return_value={"tuanqq@tranlecorp.com.vn": (550, b"No Such User Here")},
+        ):
+            ok, detail, quota = sender._deliver_message(msg, "tuanqq@tranlecorp.com.vn")
+            self.assertFalse(ok)
+            self.assertFalse(quota)
+            self.assertIn("không tồn tại", detail)
+
+        for non_quota_err in (
+            smtplib.SMTPRecipientsRefused({"ext@partner.vn": (550, b"5.7.1 Rejected by corporate mail policy")}),
+            smtplib.SMTPDataError(550, b"5.4.6 Hop count limit exceeded"),
+        ):
+            with patch.object(sender, "_send_with_retry", side_effect=non_quota_err):
+                ok, detail, quota = sender._deliver_message(msg, "ext@partner.vn")
+                self.assertFalse(ok)
+                self.assertFalse(quota, msg=f"False quota trigger on: {detail}")
+
+        # open_smtp closes TCP socket if starttls fails; connect() closes any previous session first
+        with patch("utils.email_sender.smtplib.SMTP") as mock_plain_smtp:
+            mock_plain_smtp.return_value.starttls.side_effect = ssl.SSLError("TLS handshake failed")
+            with self.assertRaises(ssl.SSLError):
+                open_smtp("mail.tranlecorp.com.vn", 465, secure=False)
+            mock_plain_smtp.return_value.close.assert_called_once()
+
+        old_sock = MagicMock()
+        sender.smtp = old_sock
+        with patch("utils.email_sender.open_smtp") as mock_open:
+            new_sock = MagicMock()
+            mock_open.return_value = new_sock
+            ok_c, _ = sender.connect()
+            self.assertTrue(ok_c)
+            old_sock.quit.assert_called_once()
+            self.assertIs(sender.smtp, new_sock)
+
+        self.assertIn("sai tài khoản hoặc mật khẩu", format_smtp_connect_error(smtplib.SMTPAuthenticationError(535, b"Incorrect authentication data"), "mail.tranlecorp.com.vn", 465))
+        self.assertIn("Không tìm thấy máy chủ", format_smtp_connect_error(socket.gaierror(11001, "getaddrinfo failed"), "bad.host", 465))
+        self.assertIn("SSL/TLS", format_smtp_connect_error(ssl.SSLError("WRONG_VERSION_NUMBER"), "mail.tranlecorp.com.vn", 587))
 
     def test_case_insensitive_duplicate_email_and_nan_netpay_record(self):
         from utils.validators import validate_excel_data
@@ -1436,23 +1518,529 @@ class AuditRegressionTests(unittest.TestCase):
             self.assertTrue(callable(ui.styles.logo_data_uri))
 
     def test_default_contacts_seed_once_on_fresh_db_and_respect_deletes(self):
-        from utils.history_store import DEFAULT_CONTACTS_PATH, seed_default_contacts
+        import json
+        from utils.history_store import seed_default_contacts
 
-        self.assertTrue(DEFAULT_CONTACTS_PATH.is_file())
         with tempfile.TemporaryDirectory() as tmpdir:
-            db_file = Path(tmpdir) / "fresh_pc.db"
-            seeded = seed_default_contacts(db_path=db_file)
-            self.assertGreaterEqual(seeded, 38)
+            tmp = Path(tmpdir)
+            db_file = tmp / "fresh_pc.db"
+            missing_seed = tmp / "missing.json"
+            self.assertEqual(seed_default_contacts(db_path=db_file, seed_path=missing_seed), 0)
+
+            seed_file = tmp / "seed_contacts.json"
+            seed_file.write_text(
+                json.dumps(
+                    [
+                        {"EmployeeNumber": "TLEC.01", "Name": "Nguyễn Văn Mẫu", "Department": "Ban giám đốc", "Email": "mau1@example.com"},
+                        {"EmployeeNumber": "TLEC.02", "Name": "Trần Thị Thử", "Department": "Phòng kế toán", "Email": "mau2@example.com"},
+                    ],
+                    ensure_ascii=False,
+                ),
+                encoding="utf-8",
+            )
+            seeded = seed_default_contacts(db_path=db_file, seed_path=seed_file)
+            self.assertEqual(seeded, 2)
             roster = list_known_contacts(db_path=db_file)
-            self.assertEqual(len(roster), seeded)
-            self.assertIn("xuantt@tranlecorp.com.vn", roster["Email"].tolist())
+            self.assertEqual(len(roster), 2)
+            self.assertIn("mau1@example.com", roster["Email"].tolist())
 
             # Second seed call is idempotent, even if user deletes all contacts later
-            self.assertEqual(seed_default_contacts(db_path=db_file), 0)
+            self.assertEqual(seed_default_contacts(db_path=db_file, seed_path=seed_file), 0)
             delete_company_contacts(roster["id"].tolist(), db_path=db_file)
             self.assertEqual(len(list_known_contacts(db_path=db_file)), 0)
-            self.assertEqual(seed_default_contacts(db_path=db_file), 0)
+            self.assertEqual(seed_default_contacts(db_path=db_file, seed_path=seed_file), 0)
             self.assertEqual(len(list_known_contacts(db_path=db_file)), 0)
+
+    def test_audit_fixes_numbers_period_config_logo_nan_pdf_temp_and_tab_sync(self):
+        import config.constants as _const
+        import launcher
+        from ui.icons import build_uicons_css
+        from utils.excel_handler import _to_float
+
+        # 1) Formatted numbers & Vietnamese decimal commas (including 3-decimal work/OT days)
+        self.assertEqual(_to_float("15,000,000"), 15000000.0)
+        self.assertEqual(_to_float("15.000.000"), 15000000.0)
+        self.assertEqual(_to_float("24,5"), 24.5)
+        self.assertEqual(_to_float("1,5"), 1.5)
+        self.assertEqual(_to_float("0,500"), 0.5)
+        self.assertEqual(_to_float("0,375"), 0.375)
+        self.assertEqual(_to_float("1234,567"), 1234.567)
+        self.assertIsNone(_to_float(float("inf")))
+
+        csv_text = (
+            "CÔNG TY TRẦN LÊ;;;;;;;\n"
+            ";;;Lương T11/2026;;;;\n"
+            ";;;Ngày công tiêu chuẩn: 24,5;;;;\n"
+            "STT;Mã NV;Họ và tên;Chức vụ;Email;Lương chính;Tổng thu nhập;Thực lĩnh Chuyển khoản\n"
+            "1;TLEC.88;Trần Thanh Xuân;Giám đốc;xuan@example.com;15,000,000;16.500.000;15,500,000\n"
+        )
+        csv_buf = io.BytesIO(csv_text.encode("utf-8-sig"))
+        csv_buf.name = "luong_t11.csv"
+        df_csv = load_excel_file(csv_buf)
+        self.assertEqual(df_csv.loc[0, "PayrollPeriod"], "Lương T11/2026")
+        self.assertEqual(df_csv.loc[0, "StandardDays"], 24.5)
+        self.assertEqual(df_csv.loc[0, "MainSalary"], 15000000.0)
+        self.assertEqual(df_csv.loc[0, "GrossIncome"], 16500000.0)
+        self.assertEqual(df_csv.loc[0, "NetPay"], 15500000.0)
+        self.assertTrue(vn_matches(df_csv.loc[0, "Name"], "tran thanh xuan"))
+
+        # Missing period is flagged by validator instead of silently inventing "Kỳ lương hiện tại"
+        no_period_buf = io.BytesIO(
+            "STT;Mã NV;Họ và tên;Chức vụ;Email;Lương chính;Tổng thu nhập;Thực lĩnh\n"
+            "1;TLEC.01;A;NV;a@example.com;1000;1000;1000\n".encode("utf-8-sig")
+        )
+        no_period_buf.name = "no_period.csv"
+        df_no_per = load_excel_file(no_period_buf)
+        ok_np, errs_np = validate_excel_data(df_no_per, REQUIRED_COLUMNS)
+        self.assertFalse(ok_np)
+        self.assertTrue(any("PayrollPeriod" in e for e in errs_np))
+
+        # 2) Password-less JSON config export/import round-trip + custom logo persistence + no .env password leak
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp = Path(tmpdir)
+            logo_file = tmp / "custom_logo_test.png"
+            logo_file.write_bytes(Path(_const.DEFAULT_LOGO_PATH).read_bytes())
+            with patch.object(_const, "APP_DIR", tmp), patch.object(
+                _const, "SMTP_USER", "admin@tranlecorp.com.vn"
+            ), patch.object(_const, "SMTP_PASSWORD", "AdminEnvSecret"):
+                exported = _const.serialize_company_config_bytes(
+                    {
+                        "company_name": "CÔNG TY MỚI",
+                        "company_logo_path": str(logo_file),
+                        "smtp_server": "mail.tranlecorp.com.vn",
+                        "smtp_port": 465,
+                        "smtp_secure": True,
+                        "smtp_email": "ketoan@tranlecorp.com.vn",
+                        "smtp_password": "",
+                    }
+                )
+                ok_cfg, parsed_cfg, _ = _const.parse_company_config_bytes(exported)
+                self.assertTrue(ok_cfg)
+                self.assertEqual(parsed_cfg["company_name"], "CÔNG TY MỚI")
+                self.assertEqual(parsed_cfg["smtp_email"], "ketoan@tranlecorp.com.vn")
+                self.assertEqual(parsed_cfg["smtp_password"], "")
+                self.assertEqual(Path(parsed_cfg["company_logo_path"]).resolve(), logo_file.resolve())
+
+                # Re-importing a password-less backup JSON for the same logged-in account preserves saved password
+                import streamlit as _st
+                import ui.state as _ui_state
+
+                saved_cfg_path = tmp / "company_config.json"
+                with patch.object(_const, "LOCAL_CONFIG_PATH", saved_cfg_path), patch.object(
+                    _const, "SMTP_USER", ""
+                ), patch.object(_const, "SMTP_PASSWORD", ""), patch(
+                    "utils.validators.test_smtp_connection", return_value=(True, "OK")
+                ), patch("utils.history_store.DEFAULT_DB_PATH", tmp / "cfg_act.db"), patch.object(_st, "rerun"):
+                    _st.session_state["smtp_email"] = "ketoan@tranlecorp.com.vn"
+                    _st.session_state["smtp_password"] = "KeToanSaved#2026"
+                    fake_up = io.BytesIO(exported)
+                    fake_up.name = "company_config.json"
+                    _ui_state.handle_json_config_upload(fake_up, flash_ok_key="ok_k", flash_err_key="err_k")
+                    self.assertEqual(_st.session_state["smtp_password"], "KeToanSaved#2026")
+                    _, disk_parsed, _ = _const.parse_company_config_bytes(saved_cfg_path.read_bytes())
+                    self.assertEqual(disk_parsed["smtp_password"], "KeToanSaved#2026")
+
+            # 3) PDF generator handles NaN DependentsCount/NetPay AND corrupted logo without crashing
+            nan_row = pd.Series(_sample_row(DependentsCount=float("nan"), NetPay=float("nan")))
+            nan_pdf = Path(create_payslip_pdf(nan_row, output_dir=tmp, logo_path=str(logo_file)))
+            self.assertTrue(nan_pdf.is_file() and nan_pdf.stat().st_size > 1000)
+
+            bad_logo = tmp / "corrupted_logo.png"
+            bad_logo.write_bytes(b"not-a-valid-png")
+            fallback_pdf = Path(create_payslip_pdf(nan_row, output_dir=tmp / "bad_logo_out", logo_path=str(bad_logo)))
+            self.assertTrue(fallback_pdf.is_file() and fallback_pdf.stat().st_size > 1000)
+            fallback_sum = Path(create_summary_pdf(pd.DataFrame([nan_row]), output_path=str(tmp / "bad_sum.pdf"), logo_path=str(bad_logo)))
+            self.assertTrue(fallback_sum.is_file() and fallback_sum.stat().st_size > 1000)
+
+            # Outside-APP_DIR or non-image logo_path in JSON falls back safely to DEFAULT_LOGO_PATH
+            with patch.object(_const, "APP_DIR", tmp):
+                (tmp / "history.db").write_bytes(b"sqlite")
+                ok_trav, cfg_trav, _ = _const.parse_company_config_bytes(
+                    b'{"logo_path": "../outside.png", "smtp": {"user": "hr@abc.vn", "password": "", "logged_out": false}}'
+                )
+                self.assertTrue(ok_trav)
+                self.assertEqual(cfg_trav["company_logo_path"], _const.DEFAULT_LOGO_PATH)
+                self.assertEqual(cfg_trav["smtp_email"], "hr@abc.vn")
+                ok_db_logo, cfg_db_logo, _ = _const.parse_company_config_bytes(b'{"logo_path": "history.db"}')
+                self.assertTrue(ok_db_logo)
+                self.assertEqual(cfg_db_logo["company_logo_path"], _const.DEFAULT_LOGO_PATH)
+
+            # Direct record_sent coerces NaN net_pay to 0.0 without SQLite IntegrityError
+            nan_db = tmp / "direct_nan.db"
+            record_sent("THÁNG 11/2026", "TLEC.01", "A", "a@example.com", float("nan"), db_path=nan_db)
+            self.assertEqual(float(query_history(db_path=nan_db).loc[0, "net_pay"]), 0.0)
+
+            # 4) Launcher _shutdown_server cleans tracked temp dirs before os._exit
+            tracked_td = Path(make_temp_dir())
+            (tracked_td / "secret.pdf").write_bytes(b"%PDF-1.4")
+            port_f = tmp / ".server_port"
+            port_f.write_text("8599", encoding="utf-8")
+            with patch.object(launcher.os, "_exit") as mock_exit:
+                launcher._shutdown_server(port_f, 8599)
+                mock_exit.assert_called_once_with(0)
+            self.assertFalse(tracked_td.exists())
+            self.assertFalse(port_f.exists())
+
+            # 5) Directory Edit/Delete button text is not hidden by icon-only CSS
+            css_txt = build_uicons_css()
+            self.assertNotIn('[class*="st-key-bc_edit_"]', css_txt)
+            self.assertNotIn('[class*="st-key-bc_del_"]', css_txt)
+            self.assertIn(".st-key-bc_edit_sel_btn button::before", css_txt)
+
+            # 6) UI buttons: Tab 2 "Đồng bộ thêm từ Tab 1" & Tab 1 Dry-Run Retry execute cleanly
+            from streamlit.testing.v1 import AppTest
+
+            db_sync = tmp / "sync_ui.db"
+            upsert_company_contacts(
+                [{"EmployeeNumber": "TLEC.01", "Name": "Cũ", "Department": "HCNS", "Email": "cu@example.com"}],
+                db_path=db_sync,
+            )
+
+            def _sync_harness():
+                import pandas as _pd
+                import streamlit as _st
+                from ui.state import PayrollContext, init_session_state
+                from ui.tabs.broadcast_tab import render_broadcast_tab
+
+                init_session_state()
+                df_t1 = _pd.DataFrame(
+                    [
+                        {
+                            "EmployeeNumber": "TLEC.99",
+                            "Name": "Nhân Sự Mới",
+                            "Department": "Kỹ thuật",
+                            "Email": "moi@example.com",
+                            "NetPay": 10000000.0,
+                        }
+                    ]
+                )
+                render_broadcast_tab(
+                    PayrollContext(loaded_valid=True, working_df=df_t1, selected_df=df_t1, payroll_period="T11/2026")
+                )
+
+            with patch("utils.history_store.DEFAULT_DB_PATH", db_sync), patch.object(
+                _const, "LOCAL_CONFIG_PATH", tmp / "no_cfg.json"
+            ):
+                at_sync = AppTest.from_function(_sync_harness, default_timeout=15)
+                at_sync.run()
+                at_sync.radio(key="bc_scope_radio").set_value("Gửi Toàn công ty").run()
+                at_sync.button(key="bc_sync_tab1").click().run()
+                self.assertEqual(len(at_sync.exception), 0, msg=f"Sync button exceptions: {at_sync.exception}")
+                self.assertIn("moi@example.com", list_known_contacts(db_path=db_sync)["Email"].tolist())
+
+            dry_out = tmp / "dry_retry_out"
+
+            def _dry_retry_harness(row_dict, out_dir):
+                import pandas as _pd
+                import streamlit as _st
+                from ui.state import init_session_state
+                from ui.tabs.dispatch_tab import _render_batch_results
+
+                init_session_state()
+                if "seeded_retry" not in _st.session_state:
+                    _st.session_state.seeded_retry = True
+                    _st.session_state.df = _pd.DataFrame([row_dict])
+                    _st.session_state.last_dry_run = True
+                    _st.session_state.last_output_dir = out_dir
+                    _st.session_state.processing_results = _pd.DataFrame(
+                        [
+                            {
+                                "_row_idx": 0,
+                                "Employee": "Nguyễn Văn Ánh",
+                                "Email": "anh@tranlecorp.com.vn",
+                                "PDFPassword": "",
+                                "Status": "Lỗi",
+                                "Message": "Locked file",
+                                "PDF": None,
+                            }
+                        ]
+                    )
+                _render_batch_results("THÁNG 11/2026")
+
+            with patch("utils.history_store.DEFAULT_DB_PATH", db_sync), patch.object(
+                _const, "LOCAL_CONFIG_PATH", tmp / "no_cfg.json"
+            ), patch("ui.cache.build_email_sender", side_effect=AssertionError("Dry-run retry must not build EmailSender!")):
+                at_retry = AppTest.from_function(
+                    _dry_retry_harness,
+                    args=(_sample_row(PayrollPeriod="THÁNG 11/2026"), str(dry_out)),
+                    default_timeout=15,
+                )
+                at_retry.run()
+                self.assertIn("Xuất lại PDF", at_retry.button(key="t1_btn_retry").label)
+                at_retry.button(key="t1_btn_retry").click().run()
+                self.assertEqual(len(at_retry.exception), 0, msg=f"Dry-run retry exceptions: {at_retry.exception}")
+                self.assertEqual(at_retry.session_state["processing_results"].loc[0, "Status"], "Đã tạo PDF")
+
+    def test_edit_failed_email_resend_and_update_excel_preserving_formulas(self):
+        from openpyxl.styles import Font
+        from streamlit.testing.v1 import AppTest
+        from utils.excel_handler import export_contacts_excel_bytes, update_payroll_emails_bytes
+        from utils.history_store import replace_contact_email
+
+        # 1) Multi-row Tran Le Excel with formula + merged header + bold email cell
+        wb = openpyxl.Workbook()
+        ws = wb.active
+        ws.title = "Thang_09"
+        ws.append(["CÔNG TY CỔ PHẦN THIẾT BỊ ĐIỆN TRẦN LÊ"])
+        ws.merge_cells("A1:E1")
+        ws.append(["THÁNG 09/2026"])
+        ws.append(["STT", "Mã NV", "Họ và tên", "Chức vụ", "Email", "Lương chính", "Tổng thu nhập", "Thực lĩnh Chuyển khoản"])
+        ws.append([1, "TLEC.01", "Trần Thanh Xuân", "Giám đốc", "xuantt@tranlecorp.com.vn", 18000000, "=F4", 18000000])
+        ws.append([2, "TLEC.34", "Nguyễn Đoàn Đức Thiện", "Kinh doanh", "thienndd@tranlecorp.com.vn", 9000000, "=F5", 9000000])
+        ws["E5"].font = Font(bold=True, name="Arial")
+
+        xbuf = io.BytesIO()
+        wb.save(xbuf)
+        orig_xlsx = xbuf.getvalue()
+
+        xbuf_read = io.BytesIO(orig_xlsx)
+        xbuf_read.name = "BangLuong_T09.xlsx"
+        df_loaded = load_excel_file(xbuf_read, sheet_name="Thang_09")
+        meta = dict(df_loaded.attrs["payroll_meta"])
+
+        patched_xlsx = update_payroll_emails_bytes(
+            orig_xlsx, "BangLuong_T09.xlsx", "Thang_09", meta, {1: "thien.fixed@gmail.com"}
+        )
+        wb_after = openpyxl.load_workbook(io.BytesIO(patched_xlsx), data_only=False)
+        ws_after = wb_after["Thang_09"]
+        self.assertEqual(ws_after["E5"].value, "thien.fixed@gmail.com")
+        self.assertEqual(ws_after["G5"].value, "=F5")  # formula intact
+        self.assertTrue(ws_after["E5"].font.bold)  # styling intact
+        self.assertIn("A1:E1", [str(r) for r in ws_after.merged_cells.ranges])  # merged header intact
+        wb_after.close()
+
+        # 2) Semicolon CSV with blank lines patches exact row
+        raw_csv = (
+            "CÔNG TY TRẦN LÊ;;;;;;;\r\n"
+            "\r\n"
+            "THÁNG 09/2026;;;;;;;\r\n"
+            "STT;Mã NV;Họ và tên;Chức vụ;Email;Lương chính;Tổng thu nhập;Thực lĩnh\r\n"
+            "1;TLEC.36;Quan Quốc Tuấn;KD;tuanqq@tranlecorp.com.vn;9000000;9000000;9000000\r\n"
+        ).encode("utf-8-sig")
+        cbuf = io.BytesIO(raw_csv)
+        cbuf.name = "luong.csv"
+        cdf = load_excel_file(cbuf)
+        patched_csv = update_payroll_emails_bytes(
+            raw_csv, "luong.csv", "CSV", cdf.attrs["payroll_meta"], {0: "tuan.fixed@gmail.com"}
+        )
+        cbuf2 = io.BytesIO(patched_csv)
+        cbuf2.name = "luong.csv"
+        self.assertEqual(load_excel_file(cbuf2).loc[0, "Email"], "tuan.fixed@gmail.com")
+
+        # 3) SQLite contact replacement (including UNIQUE collision safety) + directory Excel export
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp = Path(tmpdir)
+            db_f = tmp / "fix_mail.db"
+            upsert_company_contacts(
+                [
+                    {"EmployeeNumber": "TLEC.01", "Name": "Trần Thanh Xuân", "Department": "BGĐ", "Email": "xuantt@tranlecorp.com.vn"},
+                    {"EmployeeNumber": "TLEC.34", "Name": "Nguyễn Đoàn Đức Thiện", "Department": "HCM", "Email": "thienndd@tranlecorp.com.vn"},
+                    {"EmployeeNumber": "TLEC.36", "Name": "Quan Quốc Tuấn", "Department": "HCM", "Email": "tuanqq@tranlecorp.com.vn"},
+                ],
+                db_path=db_f,
+            )
+            self.assertEqual(replace_contact_email("thienndd@tranlecorp.com.vn", "thien.fixed@gmail.com", db_path=db_f), 1)
+            # Replacing with an already-existing email removes the stale duplicate without IntegrityError
+            self.assertEqual(replace_contact_email("tuanqq@tranlecorp.com.vn", "thien.fixed@gmail.com", db_path=db_f), 1)
+            known_df = list_known_contacts(db_path=db_f)
+            self.assertEqual(sorted(known_df["Email"].tolist()), ["thien.fixed@gmail.com", "xuantt@tranlecorp.com.vn"])
+            exported_dir = export_contacts_excel_bytes(known_df, "TRẦN LÊ")
+            self.assertEqual(len(load_contact_roster(exported_dir, "danh_ba.xlsx")), 2)
+
+            # 4) End-to-end UI flow in Tab 1: edit failed email -> click retry -> resends to new email & produces updated Excel
+            upsert_company_contacts(
+                [{"EmployeeNumber": "TLEC.34", "Name": "Nguyễn Đoàn Đức Thiện", "Department": "HCM", "Email": "thienndd@tranlecorp.com.vn"}],
+                db_path=db_f,
+            )
+            df_init = pd.DataFrame([
+                _sample_row(STT="1", EmployeeNumber="TLEC.01", Name="Trần Thanh Xuân", Email="xuantt@tranlecorp.com.vn", PayrollPeriod="THÁNG 09/2026"),
+                _sample_row(STT="2", EmployeeNumber="TLEC.34", Name="Nguyễn Đoàn Đức Thiện", Email="thienndd@tranlecorp.com.vn", PayrollPeriod="THÁNG 09/2026"),
+            ])
+
+            def _live_fix_harness(init_df, raw_x, x_meta):
+                import pandas as _pd
+                import streamlit as _st
+                from ui.state import init_session_state
+                from ui.tabs.dispatch_tab import _render_batch_results
+
+                init_session_state()
+                if "seeded_live_fix" not in _st.session_state:
+                    _st.session_state.seeded_live_fix = True
+                    _st.session_state.df = init_df.copy()
+                    _st.session_state.last_dry_run = False
+                    _st.session_state.last_sheet_meta = x_meta
+                    _st.session_state.active_raw_bytes = raw_x
+                    _st.session_state.active_file_name = "BangLuong_T09.xlsx"
+                    _st.session_state.active_sheet_name = "Thang_09"
+                    _st.session_state.processing_results = _pd.DataFrame([
+                        {
+                            "_row_idx": 0,
+                            "Employee": "Trần Thanh Xuân",
+                            "Email": "xuantt@tranlecorp.com.vn",
+                            "PDFPassword": "AAA111",
+                            "Status": "Đã gửi",
+                            "Message": "Đã gửi tới xuantt@tranlecorp.com.vn",
+                            "PDF": None,
+                        },
+                        {
+                            "_row_idx": 1,
+                            "Employee": "Nguyễn Đoàn Đức Thiện",
+                            "Email": "thienndd@tranlecorp.com.vn",
+                            "PDFPassword": "BBB222",
+                            "Status": "Thất bại",
+                            "Message": "Hộp thư 'thienndd@tranlecorp.com.vn' không tồn tại trên máy chủ mail (mã 550: No Such User Here)",
+                            "PDF": None,
+                        },
+                    ])
+                _render_batch_results("THÁNG 09/2026")
+
+            import config.constants as _const
+
+            fake_sender = MagicMock()
+            fake_sender.connect.return_value = (True, "OK")
+            sent_to_addrs: list[str] = []
+
+            def _fake_send_payslip(row_s, pdf_p, **kwargs):
+                sent_to_addrs.append(row_s["Email"])
+                return True, f"Đã gửi tới {row_s['Email']}", False
+
+            fake_sender.send_payslip.side_effect = _fake_send_payslip
+
+            with patch("utils.history_store.DEFAULT_DB_PATH", db_f), patch.object(
+                _const, "LOCAL_CONFIG_PATH", tmp / "no_cfg.json"
+            ), patch("ui.cache.build_email_sender", return_value=fake_sender):
+                at_fix = AppTest.from_function(
+                    _live_fix_harness,
+                    args=(df_init, orig_xlsx, meta),
+                    default_timeout=15,
+                )
+                at_fix.run()
+                self.assertEqual(len(at_fix.exception), 0, msg=f"Init exceptions: {at_fix.exception}")
+
+                # Edit failed email in data_editor and trigger rerun so button enters "Cập nhật 1 Email & Gửi lại"
+                ed_payload = {
+                    "edited_rows": {0: {"Email": "thien.new@tranlecorp.com.vn"}},
+                    "added_rows": [],
+                    "deleted_rows": [],
+                }
+                at_fix.session_state["t1_failed_editor_0_1"] = ed_payload
+                at_fix.run()
+                self.assertIn("Cập nhật 1 Email & Gửi lại", at_fix.button(key="t1_btn_retry").label)
+
+                at_fix.session_state["t1_failed_editor_0_1"] = ed_payload
+                at_fix.button(key="t1_btn_retry").click().run()
+                self.assertEqual(len(at_fix.exception), 0, msg=f"Retry exceptions: {at_fix.exception}")
+                self.assertEqual(sent_to_addrs, ["thien.new@tranlecorp.com.vn"])
+
+                final_res = at_fix.session_state["processing_results"]
+                self.assertEqual(final_res.loc[1, "Status"], "Đã gửi")
+                self.assertEqual(final_res.loc[1, "Email"], "thien.new@tranlecorp.com.vn")
+
+                # Patched Excel bytes in session_state contain the updated email while keeping formulas
+                out_xlsx = at_fix.session_state["patched_payroll_bytes"]
+                self.assertTrue(len(out_xlsx) > 500)
+                wb_check = openpyxl.load_workbook(io.BytesIO(out_xlsx), data_only=False)
+                self.assertEqual(wb_check["Thang_09"]["E5"].value, "thien.new@tranlecorp.com.vn")
+                self.assertEqual(wb_check["Thang_09"]["G5"].value, "=F5")
+                wb_check.close()
+
+                # SQLite company_contacts was also updated automatically
+                self.assertIn("thien.new@tranlecorp.com.vn", list_known_contacts(db_path=db_f)["Email"].tolist())
+                self.assertNotIn("thienndd@tranlecorp.com.vn", list_known_contacts(db_path=db_f)["Email"].tolist())
+
+            # 5) Tab 2 broadcast quota halt keeps distinct _row_idx, and unchecking a half-edited row does not block or overwrite it
+            q_sender = MagicMock()
+            q_sender.connect.return_value = (True, "OK")
+            q_sender.send_custom_email.side_effect = [
+                (False, "VƯỢT HẠN MỨC", True),
+            ]
+            bc_recs = [
+                {"Name": "Người 1", "Email": "n1_old@tranlecorp.com.vn"},
+                {"Name": "Người 2", "Email": "n2_stay@tranlecorp.com.vn"},
+                {"Name": "Người 3", "Email": "n3_stay@tranlecorp.com.vn"},
+            ]
+            bc_out, bc_q, _ = run_custom_email_batch(
+                bc_recs,
+                subject="TB",
+                header_title="HD",
+                body_text="ND",
+                send_delay_sec=0.0,
+                email_sender=q_sender,
+            )
+            self.assertTrue(bc_q)
+            self.assertEqual([r["_row_idx"] for r in bc_out], [0, 1, 2])
+
+            def _bc_retry_harness(init_bc_list, init_recs):
+                import pandas as _pd
+                import streamlit as _st
+                from ui.state import init_session_state
+                from ui.tabs.broadcast_tab import _render_broadcast_results
+
+                init_session_state()
+                if "seeded_bc_retry" not in _st.session_state:
+                    _st.session_state.seeded_bc_retry = True
+                    _st.session_state.broadcast_results = _pd.DataFrame(init_bc_list)
+                    _st.session_state.broadcast_params = {
+                        "recipients": [dict(x) for x in init_recs],
+                        "subject": "TB",
+                        "header_title": "HD",
+                        "body_text": "ND",
+                        "sender_label": "HCNS",
+                        "attachments": [],
+                        "send_delay_sec": 0.0,
+                    }
+                _render_broadcast_results("TRẦN LÊ")
+
+            bc_retry_sender = MagicMock()
+            bc_retry_sender.connect.return_value = (True, "OK")
+            bc_sent_addrs: list[str] = []
+
+            def _fake_bc_send(**kwargs):
+                bc_sent_addrs.append(kwargs["to_email"])
+                return True, f"Đã gửi tới {kwargs['to_email']}", False
+
+            bc_retry_sender.send_custom_email.side_effect = _fake_bc_send
+
+            with patch("utils.history_store.DEFAULT_DB_PATH", db_f), patch.object(
+                _const, "LOCAL_CONFIG_PATH", tmp / "no_cfg.json"
+            ), patch("ui.cache.build_email_sender", return_value=bc_retry_sender):
+                at_bc = AppTest.from_function(
+                    _bc_retry_harness,
+                    args=(bc_out, bc_recs),
+                    default_timeout=15,
+                )
+                at_bc.run()
+                # Fix row 0, type invalid draft in row 1 & uncheck Retry on rows 1 and 2
+                bc_ed_payload = {
+                    "edited_rows": {
+                        0: {"Email": "n1_fixed@gmail.com", "Retry": True},
+                        1: {"Email": "draft-without-domain", "Retry": False},
+                        2: {"Retry": False},
+                    },
+                    "added_rows": [],
+                    "deleted_rows": [],
+                }
+                at_bc.session_state["bc_failed_editor_0_3"] = bc_ed_payload
+                at_bc.button(key="btn_bc_retry").click().run()
+                self.assertEqual(len(at_bc.exception), 0, msg=f"BC retry exceptions: {at_bc.exception}")
+                self.assertEqual(bc_sent_addrs, ["n1_fixed@gmail.com"])
+                bc_final = at_bc.session_state["broadcast_results"]
+                self.assertEqual(bc_final.loc[0, "Name"], "Người 1")
+                self.assertEqual(bc_final.loc[0, "Email"], "n1_fixed@gmail.com")
+                self.assertEqual(bc_final.loc[0, "Status"], "Đã gửi")
+                # Unchecked rows 1 and 2 must remain intact (not overwritten or corrupted)
+                self.assertEqual(bc_final.loc[1, "Name"], "Người 2")
+                self.assertEqual(bc_final.loc[1, "Email"], "n2_stay@tranlecorp.com.vn")
+                self.assertEqual(bc_final.loc[2, "Name"], "Người 3")
+                self.assertEqual(bc_final.loc[2, "Email"], "n3_stay@tranlecorp.com.vn")
+
+            from ui.tabs.dispatch_tab import default_payslip_note_example
+
+            self.assertEqual(
+                default_payslip_note_example("THÁNG 11/2026"),
+                "Anh/chị vui lòng kiểm tra phiếu lương và phản hồi về Phòng Kế toán trước 17h00 ngày 05/12/2026.",
+            )
+            self.assertIn("05/01/2027", default_payslip_note_example("THÁNG 12/2026"))
 
 
 if __name__ == "__main__":

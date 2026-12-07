@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import hashlib
+import io
 from pathlib import Path
 
+from PIL import Image
 import streamlit as st
 
 import config.constants as constants
@@ -17,7 +19,6 @@ from ui.state import (
     valid_logo_path,
 )
 from utils import history_store, validators
-from utils.temp_storage import make_temp_dir
 
 
 @st.fragment
@@ -36,7 +37,7 @@ def _render_settings_form(s_rev: int) -> None:
             f_comp_addr = st.text_input("Địa chỉ trụ sở", value=st.session_state.company_address, key=f"t4_caddr_{s_rev}")
             doc_c1, doc_c2 = st.columns(2)
             with doc_c1:
-                f_doc_id = st.text_input("Mã hiệu biểu mẫu (góc phải dưới PDF)", value=st.session_state.document_id, placeholder="VD: BM-HCNS-TL01", key=f"t4_doc_{s_rev}")
+                f_doc_id = st.text_input("Mã hiệu biểu mẫu (góc phải dưới PDF)", value=st.session_state.document_id, placeholder="VD: BM-KT-TL01", key=f"t4_doc_{s_rev}")
             with doc_c2:
                 f_eff_date = st.text_input("Ngày hiệu lực biểu mẫu", value=st.session_state.effectivity_date, placeholder="VD: 01/01/2026", key=f"t4_eff_{s_rev}")
             f_footer = st.text_area(
@@ -90,19 +91,19 @@ def _render_settings_form(s_rev: int) -> None:
         if clean_email.lower() != prev_email.lower() and srv_in == st.session_state.smtp_server and prt_in == int(st.session_state.smtp_port or 465):
             srv_in, prt_in, sec_in = constants.resolve_smtp_endpoint(clean_email, srv_in, prt_in, sec_in)
 
-        new_cfg = {
-            "company_name": f_comp_name.strip() or constants.DEFAULT_COMPANY_NAME,
-            "company_address": f_comp_addr.strip(),
-            "footer_text": f_footer.strip(),
-            "document_id": f_doc_id.strip(),
-            "effectivity_date": f_eff_date.strip(),
-            "smtp_server": srv_in or constants.SMTP_SERVER,
-            "smtp_port": prt_in,
-            "smtp_secure": sec_in,
-            "smtp_email": clean_email,
-            "smtp_password": f_smtp_pwd,
-            "smtp_from": clean_from,
-        }
+        new_cfg = current_config_dict(
+            company_name=f_comp_name.strip() or constants.DEFAULT_COMPANY_NAME,
+            company_address=f_comp_addr.strip(),
+            footer_text=f_footer.strip(),
+            document_id=f_doc_id.strip(),
+            effectivity_date=f_eff_date.strip(),
+            smtp_server=srv_in or constants.SMTP_SERVER,
+            smtp_port=prt_in,
+            smtp_secure=sec_in,
+            smtp_email=clean_email,
+            smtp_password=f_smtp_pwd,
+            smtp_from=clean_from,
+        )
 
         if clean_email and not validators.validate_email(clean_email):
             st.error("Tài khoản đăng nhập SMTP không đúng định dạng email.")
@@ -132,7 +133,7 @@ def _render_settings_form(s_rev: int) -> None:
         else:
             has_creds = bool(clean_email and f_smtp_pwd)
             apply_session_config(new_cfg, config_loaded=has_creds, smtp_state="untested", editing_smtp=False)
-            save_config_safe({**new_cfg, "logged_out": not has_creds})
+            save_config_safe({**new_cfg, "logged_out": not (clean_email or f_smtp_pwd)})
             history_store.log_activity(
                 "Đổi cấu hình",
                 f"Lưu cấu hình công ty & SMTP ({new_cfg['company_name']})",
@@ -174,7 +175,10 @@ def _render_json_and_logo_panel(s_rev: int, active_logo_uri: str) -> None:
     with st.container(border=True):
         sec_heading("Logo thương hiệu in trên PDF", "images")
         if active_logo_uri:
-            st.image(valid_logo_path(st.session_state.company_logo_path), width=160)
+            try:
+                st.image(valid_logo_path(st.session_state.company_logo_path), width=160)
+            except Exception:
+                st.warning("File logo hiện tại bị lỗi định dạng. Hãy bấm khôi phục bên dưới.")
         has_custom_logo = (
             st.session_state.get("company_logo_path")
             and st.session_state.company_logo_path != constants.DEFAULT_LOGO_PATH
@@ -182,20 +186,31 @@ def _render_json_and_logo_panel(s_rev: int, active_logo_uri: str) -> None:
         )
         if has_custom_logo:
             if st.button("Khôi phục logo mặc định Trần Lê", width="stretch", key="t5_btn_reset_logo"):
+                for old_logo in constants.APP_DIR.glob("custom_logo_*"):
+                    old_logo.unlink(missing_ok=True)
                 st.session_state.company_logo_path = constants.DEFAULT_LOGO_PATH
+                save_config_safe(current_config_dict())
                 history_store.log_activity("Đổi cấu hình", "Khôi phục logo thương hiệu mặc định Trần Lê")
                 st.rerun()
         else:
             new_logo = st.file_uploader("Thay logo tùy chỉnh (PNG / JPG)", type=["png", "jpg", "jpeg"])
             if new_logo is not None:
-                if not st.session_state.logo_temp_dir:
-                    st.session_state.logo_temp_dir = make_temp_dir()
                 raw_logo = new_logo.getvalue()
+                try:
+                    with Image.open(io.BytesIO(raw_logo)) as img:
+                        img.verify()
+                except Exception:
+                    st.error("File ảnh logo không hợp lệ hoặc bị hỏng. Vui lòng chọn ảnh PNG hoặc JPG chuẩn.")
+                    return
                 logo_hash = hashlib.sha1(raw_logo).hexdigest()[:8]
                 ext = Path(new_logo.name).suffix.lower() or ".png"
-                logo_dest = Path(st.session_state.logo_temp_dir) / f"custom_logo_{logo_hash}{ext}"
+                logo_dest = constants.APP_DIR / f"custom_logo_{logo_hash}{ext}"
+                for old_logo in constants.APP_DIR.glob("custom_logo_*"):
+                    if old_logo != logo_dest:
+                        old_logo.unlink(missing_ok=True)
                 logo_dest.write_bytes(raw_logo)
                 st.session_state.company_logo_path = str(logo_dest)
+                save_config_safe(current_config_dict())
                 history_store.log_activity("Đổi cấu hình", f"Thay logo thương hiệu tùy chỉnh ({new_logo.name})")
                 st.rerun()
 

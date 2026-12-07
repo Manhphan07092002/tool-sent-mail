@@ -238,7 +238,7 @@ def render_history_tab(db_stats: dict) -> None:
             has_db_file = Path(db_stats["db_path"]).is_file()
             st.download_button(
                 "Sao lưu CSDL (.db)",
-                data=history_store.snapshot_db_bytes,
+                data=history_store.export_db_bytes,
                 file_name=f"payslip_history_backup_{datetime.now().strftime('%Y%m%d_%H%M')}.db",
                 mime="application/octet-stream",
                 width="stretch",

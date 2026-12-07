@@ -1,12 +1,11 @@
 """Validation functions for Tran Le payroll data and SMTP configuration"""
 
 import re
-import smtplib
 from typing import List, Optional, Tuple
 
 import pandas as pd
 
-from utils.email_sender import normalize_smtp_password, open_smtp
+from utils.email_sender import format_smtp_connect_error, normalize_smtp_password, open_smtp
 
 
 def validate_email(email: str) -> bool:
@@ -213,6 +212,7 @@ def test_smtp_connection(email: str, password: str,
                         smtp_secure: Optional[bool] = None,
                         from_address: Optional[str] = None) -> Tuple[bool, str]:
     """Test SMTP/SMTPS connection with provided credentials."""
+    smtp = None
     try:
         password = normalize_smtp_password(password, smtp_server)
         sender_addr = (from_address or email).strip()
@@ -223,14 +223,12 @@ def test_smtp_connection(email: str, password: str,
         ehlo_dom = sender_addr.split("@", 1)[1] if "@" in sender_addr else smtp_server
         smtp = open_smtp(smtp_server, smtp_port, smtp_secure, timeout=10, ehlo_domain=ehlo_dom)
         smtp.login(email, password)
-        smtp.quit()
         return True, "Kết nối SMTP thành công!"
-
-    except smtplib.SMTPAuthenticationError:
-        return False, "Xác thực thất bại. Vui lòng kiểm tra tài khoản và mật khẩu SMTP."
-    except smtplib.SMTPException as e:
-        return False, f"Lỗi SMTP: {str(e)}"
-    except TimeoutError:
-        return False, "Hết thời gian kết nối. Vui lòng kiểm tra kết nối mạng."
     except Exception as e:
-        return False, f"Lỗi kết nối: {str(e)}"
+        return False, format_smtp_connect_error(e, smtp_server, smtp_port)
+    finally:
+        if smtp is not None:
+            try:
+                smtp.quit()
+            except Exception:
+                pass

@@ -1,6 +1,6 @@
 # Hệ thống Tự động Xuất & Phát hành Phiếu lương — Trần Lê
 
-Ứng dụng quản trị nội bộ dành cho **Phòng Hành chính Nhân sự & Kế toán** (Công ty Cổ phần Thiết bị Điện Trần Lê), tự động đọc bảng lương Excel nhiều dòng tiêu đề, đối soát sai lệch kế toán, kết xuất phiếu lương PDF khóa mật khẩu 128-bit, tổng hợp quỹ lương trình Ban Giám Đốc và phát hành email hàng loạt an toàn.
+Ứng dụng quản trị nội bộ dành cho **Phòng Kế toán** (Công ty Cổ phần Thiết bị Điện Trần Lê), tự động đọc bảng lương Excel nhiều dòng tiêu đề, đối soát sai lệch kế toán, kết xuất phiếu lương PDF khóa mật khẩu 128-bit, tổng hợp quỹ lương trình Ban Giám Đốc và phát hành email hàng loạt an toàn.
 
 ---
 
@@ -33,7 +33,7 @@
   pip install -r requirements.txt
   ```
 
-### Cách 1: Chạy 1-click trên Windows (Khuyên dùng cho HCNS)
+### Cách 1: Chạy 1-click trên Windows (Khuyên dùng cho Phòng Kế toán)
 Nhấp đúp vào file **`Chay_Ung_Dung.bat`** tại thư mục dự án. Trình duyệt sẽ tự động mở địa chỉ nội bộ `http://127.0.0.1:8501`.
 
 ### Cách 2: Chạy bằng dòng lệnh
@@ -41,7 +41,7 @@ Nhấp đúp vào file **`Chay_Ung_Dung.bat`** tại thư mục dự án. Trình
 streamlit run app.py
 ```
 
-### Cách 3: Đóng gói thành phần mềm `.exe` độc lập (không cần cài Python trên máy HCNS)
+### Cách 3: Đóng gói thành phần mềm `.exe` độc lập (không cần cài Python trên máy Kế toán)
 ```powershell
 powershell -ExecutionPolicy Bypass -File .\build_exe.ps1
 ```

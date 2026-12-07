@@ -1,6 +1,8 @@
 """Excel/CSV payroll parser tailored to Tran Le multi-row payroll sheets."""
 
+import csv
 import io
+import math
 import re
 import unicodedata
 from pathlib import Path
@@ -22,14 +24,28 @@ def _norm(val: Any) -> str:
     return re.sub(r"\s+", " ", _nfc(val)).strip().lower()
 
 
+_PERIOD_RE = re.compile(r"(?:tháng|kỳ\s*lương)\s*\d+|\bt\s*\d{1,2}\s*[./-]\s*\d{2,4}\b", re.IGNORECASE)
+
+
 def _to_float(val: Any) -> Optional[float]:
-    txt = _nfc(val).replace(",", "")
+    if val is None or isinstance(val, bool):
+        return None
+    if isinstance(val, (int, float)):
+        return float(val) if math.isfinite(val) else None
+    txt = _nfc(val).replace(" ", "")
     if not txt:
         return None
-    if re.fullmatch(r"-?\d{1,3}(?:\.\d{3})+", txt):
-        txt = txt.replace(".", "")
+    if re.fullmatch(r"-?[1-9]\d{0,2}(?:,\d{3})+(?:\.\d+)?", txt):
+        txt = txt.replace(",", "")
+    elif re.fullmatch(r"-?[1-9]\d{0,2}(?:\.\d{3})+(?:,\d+)?", txt):
+        txt = txt.replace(".", "").replace(",", ".")
+    elif re.fullmatch(r"-?\d+,\d+", txt):
+        txt = txt.replace(",", ".")
+    else:
+        txt = txt.replace(",", "")
     try:
-        return float(txt)
+        num = float(txt)
+        return num if math.isfinite(num) else None
     except ValueError:
         return None
 
@@ -116,7 +132,7 @@ def _read_raw_grid(uploaded_file, sheet_name=0) -> pd.DataFrame:
         text = _decode_csv_bytes(raw_bytes)
         sample_lines = text.splitlines()[:15]
         sep = ";" if sum(l.count(";") for l in sample_lines) > sum(l.count(",") for l in sample_lines) else ","
-        return pd.read_csv(io.StringIO(text), sep=sep, header=None, dtype=object)
+        return pd.read_csv(io.StringIO(text), sep=sep, header=None, dtype=object, skip_blank_lines=False)
     src = io.BytesIO(uploaded_file) if isinstance(uploaded_file, (bytes, bytearray)) else uploaded_file
     if hasattr(src, "seek"):
         src.seek(0)
@@ -144,21 +160,30 @@ def _extract_top_metadata(raw_df: pd.DataFrame, header_idx: int) -> Dict[str, An
             meta["company_name"] = first_val
             if r + 1 < header_idx:
                 next_vals = [_nfc(v) for v in raw_df.iloc[r + 1].tolist() if _nfc(v)]
-                if next_vals and "bảng" not in next_vals[0].lower() and "tháng" not in next_vals[0].lower():
+                if next_vals and "bảng" not in next_vals[0].lower() and not _PERIOD_RE.search(next_vals[0]):
                     meta["company_address"] = next_vals[0]
             continue
 
-        if not meta["payroll_period"] and re.search(r"(tháng|kỳ\s*lương)\s*\d+", first_low):
-            meta["payroll_period"] = first_val
-            continue
+        if not meta["payroll_period"]:
+            for _, cell_text in non_empty:
+                if _PERIOD_RE.search(cell_text):
+                    meta["payroll_period"] = cell_text
+                    break
 
         for idx, cell_text in non_empty:
             if "ngày công tiêu chuẩn" in cell_text.lower():
-                for _, after_val in non_empty:
-                    num = _to_float(after_val)
-                    if num is not None and num > 0:
-                        meta["standard_days"] = num
-                        break
+                for c_i, after_val in non_empty:
+                    if c_i > idx:
+                        num = _to_float(after_val)
+                        if num is not None and num > 0:
+                            meta["standard_days"] = num
+                            break
+                if not meta["standard_days"]:
+                    m_days = re.search(r"(\d+(?:[.,]\d+)?)\s*$", cell_text)
+                    if m_days:
+                        num = _to_float(m_days.group(1))
+                        if num is not None and num > 0:
+                            meta["standard_days"] = num
                 break
     return meta
 
@@ -261,7 +286,7 @@ def _finalize_dataframe(df: pd.DataFrame, meta: Optional[Dict[str, Any]] = None)
 
     for col in NUMERIC_COLUMNS:
         if col in df.columns:
-            coerced = pd.to_numeric(df[col], errors="coerce")
+            coerced = pd.to_numeric(df[col].map(_to_float), errors="coerce")
             # Keep NetPay as NaN when blank or broken Excel formula (#REF!, #VALUE!) so validator blocks it
             df[col] = coerced if col == "NetPay" else coerced.fillna(0.0)
 
@@ -301,12 +326,24 @@ def load_excel_file(uploaded_file, sheet_name=0) -> pd.DataFrame:
     # Fallback: flat table whose first row already uses canonical headers
     if header_idx is None:
         headers = [_nfc(v) for v in raw_df.iloc[0].tolist()]
+        email_col = next((i for i, h in enumerate(headers) if h.lower() == "email"), None)
         flat_df = raw_df.iloc[1:].copy()
         flat_df.columns = headers
-        flat_df = flat_df.dropna(how="all").reset_index(drop=True)
-        return _finalize_dataframe(flat_df, {})
+        flat_df = flat_df.dropna(how="all")
+        raw_rows = [int(i) for i in flat_df.index.tolist()]
+        flat_df = flat_df.reset_index(drop=True)
+        return _finalize_dataframe(
+            flat_df,
+            {"_email_col": email_col, "_row_map": dict(enumerate(raw_rows))},
+        )
 
     meta = _extract_top_metadata(raw_df, header_idx)
+    if (
+        not meta["payroll_period"]
+        and isinstance(sheet_name, str)
+        and re.search(r"(?:thang|tháng|ky|kỳ|\bt)[_\s.-]*\d{1,2}", sheet_name, re.IGNORECASE)
+    ):
+        meta["payroll_period"] = _nfc(sheet_name)
     h1 = raw_df.iloc[header_idx].tolist()
     h2 = raw_df.iloc[header_idx + 1].tolist() if header_idx + 1 < len(raw_df) else []
     col_map = _map_tranle_columns(h1, h2)
@@ -317,6 +354,7 @@ def load_excel_file(uploaded_file, sheet_name=0) -> pd.DataFrame:
         data_start = header_idx + 1
 
     records: List[Dict[str, Any]] = []
+    raw_rows: List[int] = []
     current_department = ""
 
     for r_idx in range(data_start, len(raw_df)):
@@ -352,7 +390,7 @@ def load_excel_file(uploaded_file, sheet_name=0) -> pd.DataFrame:
         rec: Dict[str, Any] = {
             "STT": stt_str or "",
             "Department": current_department,
-            "PayrollPeriod": meta["payroll_period"] or "Kỳ lương hiện tại",
+            "PayrollPeriod": meta["payroll_period"],
             "StandardDays": meta["standard_days"],
         }
         for key, c_idx in col_map.items():
@@ -369,15 +407,15 @@ def load_excel_file(uploaded_file, sheet_name=0) -> pd.DataFrame:
             rec.setdefault(req_col, default_val)
 
         records.append(rec)
+        raw_rows.append(r_idx)
 
     df = pd.DataFrame(records)
     if df.empty:
         return df
 
-    # Recompute exact TotalInsurance & TotalDeductions per employee
-    df = _finalize_dataframe(df, meta)
-    df["TotalDeductions"] = df["TotalInsurance"] + df["PersonalIncomeTax"]
-    return df
+    meta["_email_col"] = col_map.get("Email")
+    meta["_row_map"] = dict(enumerate(raw_rows))
+    return _finalize_dataframe(df, meta)
 
 
 def load_contact_roster(raw_bytes: bytes, file_name: str) -> pd.DataFrame:
@@ -440,3 +478,92 @@ def load_contact_roster(raw_bytes: bytes, file_name: str) -> pd.DataFrame:
             "Email": mail,
         })
     return pd.DataFrame(records, columns=cols)
+
+
+def update_payroll_emails_bytes(
+    raw_bytes: bytes,
+    file_name: str,
+    sheet_name: Any,
+    sheet_meta: Dict[str, Any],
+    email_updates: Dict[int, str],
+) -> bytes:
+    """Patch updated Email cells directly in the original .xlsx/.csv bytes, preserving formulas and styles."""
+    email_col = (sheet_meta or {}).get("_email_col")
+    row_map = (sheet_meta or {}).get("_row_map") or {}
+    if not raw_bytes or not email_updates or email_col is None:
+        return raw_bytes
+
+    updates_by_raw: Dict[int, str] = {}
+    for df_idx, new_mail in email_updates.items():
+        raw_r = row_map.get(df_idx, row_map.get(int(df_idx)))
+        if raw_r is not None:
+            updates_by_raw[int(raw_r)] = str(new_mail).strip()
+    if not updates_by_raw:
+        return raw_bytes
+
+    col_i = int(email_col)
+    if str(file_name).lower().endswith(".csv"):
+        text = _decode_csv_bytes(raw_bytes)
+        sample_lines = text.splitlines()[:15]
+        sep = ";" if sum(l.count(";") for l in sample_lines) > sum(l.count(",") for l in sample_lines) else ","
+        rows = list(csv.reader(io.StringIO(text), delimiter=sep))
+        for raw_r, new_mail in updates_by_raw.items():
+            if 0 <= raw_r < len(rows):
+                if len(rows[raw_r]) <= col_i:
+                    rows[raw_r].extend([""] * (col_i + 1 - len(rows[raw_r])))
+                rows[raw_r][col_i] = new_mail
+        out = io.StringIO()
+        csv.writer(out, delimiter=sep, lineterminator="\r\n").writerows(rows)
+        return out.getvalue().encode("utf-8-sig")
+
+    import openpyxl
+    from openpyxl.cell.cell import MergedCell
+
+    wb = openpyxl.load_workbook(io.BytesIO(raw_bytes))
+    try:
+        ws = wb[sheet_name] if (isinstance(sheet_name, str) and sheet_name in wb.sheetnames) else wb.worksheets[0]
+        for raw_r, new_mail in updates_by_raw.items():
+            r_1, c_1 = raw_r + 1, col_i + 1
+            cell = ws.cell(row=r_1, column=c_1)
+            if isinstance(cell, MergedCell):
+                for rng in ws.merged_cells.ranges:
+                    if rng.min_row <= r_1 <= rng.max_row and rng.min_col <= c_1 <= rng.max_col:
+                        ws.cell(row=rng.min_row, column=rng.min_col).value = new_mail
+                        break
+            else:
+                cell.value = new_mail
+        out_buf = io.BytesIO()
+        wb.save(out_buf)
+        return out_buf.getvalue()
+    finally:
+        wb.close()
+
+
+def export_contacts_excel_bytes(contacts_df: pd.DataFrame, company_name: str = "") -> bytes:
+    """Export company contact directory DataFrame into a formatted .xlsx workbook."""
+    import openpyxl
+    from openpyxl.styles import Font
+
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    ws.title = "DanhBaEmail"
+    ws.append([company_name or "DANH BẠ EMAIL CÔNG TY"])
+    ws.cell(row=1, column=1).font = Font(bold=True, size=12)
+    ws.append([])
+    ws.append(["STT", "Mã NV", "Họ và tên", "Bộ phận", "Email"])
+    for c_i in range(1, 6):
+        ws.cell(row=3, column=c_i).font = Font(bold=True)
+    for idx, (_, row) in enumerate(contacts_df.iterrows(), start=1):
+        ws.append([
+            idx,
+            str(row.get("EmployeeNumber") or ""),
+            str(row.get("Name") or ""),
+            str(row.get("Department") or ""),
+            str(row.get("Email") or ""),
+        ])
+    for col_letter, w in (("A", 7), ("B", 14), ("C", 28), ("D", 24), ("E", 34)):
+        ws.column_dimensions[col_letter].width = w
+    buf = io.BytesIO()
+    wb.save(buf)
+    wb.close()
+    return buf.getvalue()

@@ -10,6 +10,8 @@ from ui.dialogs import (
     open_delete_contacts_dialog,
     open_import_contacts_dialog,
 )
+from utils.history_store import vn_matches
+from utils.validators import validate_email
 
 
 def render_modern_directory(
@@ -47,8 +49,8 @@ def render_modern_directory(
         if sel_depts and str(r.get("Department") or "").strip() not in sel_depts:
             continue
         if kw:
-            hay = f"{r.get('EmployeeNumber', '')} {r.get('Name', '')} {r.get('Department', '')} {r.get('Email', '')}".lower()
-            if kw not in hay:
+            hay = f"{r.get('EmployeeNumber', '')} {r.get('Name', '')} {r.get('Department', '')} {r.get('Email', '')}"
+            if not vn_matches(hay, kw):
                 continue
         filtered_rows.append(r)
 
@@ -101,12 +103,12 @@ def render_modern_directory(
             picked_set.update(filtered_keys)
             st.session_state.bc_picked_set = picked_set
             st.session_state.bc_dir_sel_rev = sel_rev + 1
-            st.rerun(scope="fragment")
+            st.rerun()
         if act2.button("Bỏ chọn", width="stretch", key="bc_none_btn", disabled=not filtered_rows):
             picked_set.difference_update(filtered_keys)
             st.session_state.bc_picked_set = picked_set
             st.session_state.bc_dir_sel_rev = sel_rev + 1
-            st.rerun(scope="fragment")
+            st.rerun()
         if act3.button("Sửa (1)", width="stretch", key="bc_edit_sel_btn", disabled=len(checked_deletable) != 1):
             open_contact_form_dialog(mode="edit", contact=checked_deletable[0], existing_emails=existing_mails)
         if act4.button(f"Xóa ({len(checked_deletable)})", width="stretch", key="bc_del_sel_btn", disabled=not checked_deletable):
@@ -124,3 +126,99 @@ def render_modern_directory(
         )
 
     return checked_all
+
+
+def render_failed_recipients_editor(
+    failed_df: pd.DataFrame,
+    *,
+    name_col: str,
+    name_label: str,
+    editor_key: str,
+    hint_target: str,
+) -> dict:
+    """Render shared inline email-fix & retry selector table for failed rows in Tab 1 and Tab 2."""
+    st.markdown(
+        f"**Sửa địa chỉ Email bị lỗi & Gửi lại** "
+        f"*(nhấp đúp cột **Email** để sửa trực tiếp — hệ thống sẽ cập nhật luôn vào {hint_target})*:"
+    )
+    edit_src = pd.DataFrame(
+        {
+            "Retry": [True] * len(failed_df),
+            "Name": failed_df[name_col].astype(str).tolist(),
+            "Email": failed_df["Email"].astype(str).tolist(),
+            "Status": failed_df["Status"].astype(str).tolist(),
+            "Message": failed_df["Message"].astype(str).tolist(),
+        }
+    )
+    edited = st.data_editor(
+        edit_src,
+        width="stretch",
+        hide_index=True,
+        disabled=["Name", "Status", "Message"],
+        column_config={
+            "Retry": st.column_config.CheckboxColumn("Gửi lại", width="small"),
+            "Name": st.column_config.TextColumn(name_label, width="medium"),
+            "Email": st.column_config.TextColumn("Email (nhấp để sửa)", width="medium", required=True),
+            "Status": st.column_config.TextColumn("Trạng thái", width="small"),
+            "Message": st.column_config.TextColumn("Chi tiết lỗi", width="large"),
+        },
+        key=editor_key,
+    )
+    orig_indices = failed_df["_row_idx"].tolist()
+    orig_names = failed_df[name_col].astype(str).tolist()
+    orig_emails = failed_df["Email"].astype(str).str.strip().tolist()
+    new_emails = [str(v or "").strip() for v in edited["Email"].tolist()]
+    chosen_pos = [p for p, flg in enumerate(edited["Retry"].astype(bool).tolist()) if flg]
+    chosen_changed = {
+        orig_indices[p]: (orig_emails[p], new_emails[p])
+        for p in chosen_pos
+        if new_emails[p] != orig_emails[p]
+    }
+    all_changed = {
+        orig_indices[p]: (orig_emails[p], new_emails[p])
+        for p in range(len(orig_indices))
+        if new_emails[p] != orig_emails[p]
+    }
+    return {
+        "orig_indices": orig_indices,
+        "orig_names": orig_names,
+        "new_emails": new_emails,
+        "chosen_pos": chosen_pos,
+        "chosen_changed": chosen_changed,
+        "all_changed": all_changed,
+    }
+
+
+def validate_recipient_email_edits(
+    *,
+    target_positions: list[int],
+    orig_indices: list,
+    orig_names: list[str],
+    new_emails: list[str],
+    changed_map: dict,
+    full_df: pd.DataFrame,
+    index_col: str | None = None,
+) -> list[str]:
+    """Validate email syntax and case-insensitive uniqueness only for targeted positions."""
+    errs: list[str] = []
+    for pos_i in target_positions:
+        nm = new_emails[pos_i]
+        if not validate_email(nm):
+            errs.append(f"• **{orig_names[pos_i]}**: Email `{nm or '(trống)'}` không đúng định dạng.")
+    if errs or not changed_map:
+        return errs
+
+    proposed = full_df.copy()
+    for ri, (_, new_m) in changed_map.items():
+        if index_col is None:
+            if ri in proposed.index:
+                proposed.loc[ri, "Email"] = new_m
+        else:
+            proposed.loc[proposed[index_col] == ri, "Email"] = new_m
+
+    counts = proposed["Email"].astype(str).str.strip().str.lower().value_counts()
+    for pos_i in target_positions:
+        ri = orig_indices[pos_i]
+        if ri in changed_map and counts.get(new_emails[pos_i].lower(), 0) > 1:
+            errs.append(f"• **{orig_names[pos_i]}**: Email `{new_emails[pos_i]}` bị trùng trong danh sách nhận.")
+    return errs

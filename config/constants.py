@@ -205,8 +205,10 @@ def parse_company_config_bytes(raw_bytes: bytes) -> tuple[bool, dict | None, str
         except UnicodeDecodeError:
             text = raw_bytes.decode("utf-16")
         config_data = json.loads(text)
+        if not isinstance(config_data, dict):
+            return False, None, "File JSON không hợp lệ. Vui lòng kiểm tra lại định dạng."
 
-        smtp_config = config_data.get("smtp", {})
+        smtp_config = config_data.get("smtp") or {}
         logged_out = bool(smtp_config.get("logged_out", False))
         explicit_user = str(smtp_config.get("user") or smtp_config.get("email") or "").strip()
         raw_pwd = str(smtp_config.get("password") or "")
@@ -216,12 +218,12 @@ def parse_company_config_bytes(raw_bytes: bytes) -> tuple[bool, dict | None, str
             smtp_user = ""
             smtp_password = ""
         else:
-            if raw_pwd in ("", "your-password-here"):
-                raw_pwd = SMTP_PASSWORD
             smtp_user = explicit_user or SMTP_USER.strip()
+            if raw_pwd == "your-password-here":
+                raw_pwd = ""
+            if not raw_pwd and (not explicit_user or explicit_user.lower() == SMTP_USER.strip().lower()):
+                raw_pwd = SMTP_PASSWORD
             smtp_password = raw_pwd
-            if not smtp_user or not smtp_password:
-                return False, None, "Cấu hình SMTP chưa đầy đủ. Cần có tài khoản (user/email) và mật khẩu."
 
         smtp_server = str(smtp_config.get("host") or smtp_config.get("server") or SMTP_SERVER).strip()
         try:
@@ -241,18 +243,31 @@ def parse_company_config_bytes(raw_bytes: bytes) -> tuple[bool, dict | None, str
 
         smtp_from = "" if logged_out else str(smtp_config.get("from_address") or explicit_user or SMTP_FROM_ADDRESS or smtp_user).strip()
 
+        raw_logo = str(config_data.get("logo_path") or "").strip()
+        if raw_logo:
+            logo_cand = (APP_DIR / Path(raw_logo).name).resolve()
+            company_logo_path = (
+                str(logo_cand)
+                if logo_cand.is_file() and logo_cand.suffix.lower() in (".png", ".jpg", ".jpeg")
+                else DEFAULT_LOGO_PATH
+            )
+        else:
+            company_logo_path = DEFAULT_LOGO_PATH
+
         valid_config = {
             "company_name": str(config_data.get("company_name") or DEFAULT_COMPANY_NAME).strip(),
             "company_address": str(config_data.get("company_address") or DEFAULT_COMPANY_ADDRESS).strip(),
             "footer_text": str(config_data.get("footer_text") or DEFAULT_FOOTER_TEXT).strip(),
             "document_id": str(config_data.get("document_id") or DEFAULT_DOCUMENT_ID).strip(),
             "effectivity_date": str(config_data.get("effectivity_date") or DEFAULT_EFFECTIVITY_DATE).strip(),
+            "company_logo_path": company_logo_path,
             "smtp_email": smtp_user,
             "smtp_password": smtp_password,
             "smtp_server": smtp_server,
             "smtp_port": smtp_port,
             "smtp_secure": smtp_secure,
             "smtp_from": smtp_from,
+            "logged_out": logged_out,
         }
         return True, valid_config, "Đã tải cấu hình thành công!"
 
@@ -288,6 +303,9 @@ def serialize_company_config_bytes(cfg: dict, *, protect_password: bool = False)
         "effectivity_date": str(cfg.get("effectivity_date", "")).strip(),
         "smtp": smtp_payload,
     }
+    logo_val = str(cfg.get("company_logo_path") or "").strip()
+    if logo_val and Path(logo_val).resolve() != Path(DEFAULT_LOGO_PATH).resolve():
+        payload["logo_path"] = Path(logo_val).name
     return (json.dumps(payload, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
 
 

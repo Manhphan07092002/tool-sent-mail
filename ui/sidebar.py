@@ -21,7 +21,7 @@ def _render_sidebar_smtp_form(*, allow_cancel: bool) -> None:
         in_email = st.text_input(
             "Email đăng nhập",
             value=st.session_state.smtp_email if allow_cancel else "",
-            placeholder="vd: hcns@tranlecorp.com.vn",
+            placeholder="vd: ketoan@tranlecorp.com.vn",
         )
         in_pwd = st.text_input(
             "Mật khẩu",

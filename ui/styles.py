@@ -25,11 +25,13 @@ def inject_corporate_theme() -> None:
     st.markdown(
         """
 <style>
-    /* Hide Streamlit chrome clutter */
+    /* Hide Streamlit chrome clutter & zero-height JS bootstrap container */
     [data-testid="stToolbarActionButton"],
     [data-testid="stAppDeployButton"],
     .stDeployButton,
-    footer {
+    footer,
+    [data-testid="stElementContainer"]:has(.st-key-tl_tab_fill_js),
+    .st-key-tl_tab_fill_js {
         display: none !important;
         visibility: hidden !important;
     }
@@ -377,117 +379,6 @@ def inject_corporate_theme() -> None:
         white-space: nowrap;
     }
 
-    /* Modern SaaS Directory Table (.st-key-tl_dir_table with sticky internal .st-key-tl_dir_head) */
-    .st-key-tl_dir_table {
-        border-radius: 12px !important;
-        padding: 0 14px 6px 14px !important;
-        background: #ffffff !important;
-        overflow-x: auto !important;
-    }
-    .st-key-tl_dir_table [data-testid="stElementContainer"]:has(.st-key-tl_dir_head),
-    .st-key-tl_dir_table [data-testid="stLayoutWrapper"]:has(.st-key-tl_dir_head),
-    .st-key-tl_dir_head {
-        position: sticky;
-        top: 0;
-        z-index: 6;
-        background: #f8fafc;
-    }
-    .st-key-tl_dir_head {
-        border-bottom: 1.5px solid #e2e8f0;
-        margin: 0 -14px 2px -14px;
-        padding: 9px 14px;
-        font-size: 12px;
-        font-weight: 700;
-        color: #475569;
-        min-width: 720px;
-    }
-    .st-key-tl_dir_table [data-testid="stHorizontalBlock"] {
-        flex-wrap: nowrap !important;
-        min-width: 720px;
-    }
-    .st-key-tl_dir_head [data-testid="stHorizontalBlock"] {
-        min-width: 0 !important;
-        border-bottom: none !important;
-        padding: 0 !important;
-    }
-    .st-key-tl_dir_table [data-testid="stColumn"] {
-        min-width: 0 !important;
-        width: auto !important;
-    }
-    .st-key-tl_dir_table [data-testid="stHorizontalBlock"] {
-        border-bottom: 1px solid #f1f5f9;
-        padding: 4px 0;
-        transition: background-color 0.12s ease;
-    }
-    .st-key-tl_dir_table [data-testid="stHorizontalBlock"] [data-testid="stHorizontalBlock"] {
-        min-width: 0 !important;
-        gap: 6px !important;
-        border-bottom: none;
-        padding: 0;
-    }
-    .st-key-tl_dir_table [data-testid="stHorizontalBlock"]:hover {
-        background-color: #fffaf5;
-    }
-    .st-key-tl_dir_head [data-testid="stHorizontalBlock"]:hover {
-        background-color: transparent !important;
-    }
-    .st-key-tl_dir_table [data-testid="stHorizontalBlock"]:last-child {
-        border-bottom: none;
-    }
-    .st-key-tl_dir_table [data-testid="stCheckbox"] {
-        min-height: 30px !important;
-    }
-    .st-key-tl_dir_table button[kind="secondary"] {
-        width: 34px !important;
-        min-width: 34px !important;
-        max-width: 34px !important;
-        height: 30px !important;
-        min-height: 30px !important;
-        padding: 0 !important;
-        font-size: 13.5px !important;
-        border-color: #e2e8f0 !important;
-        display: inline-flex !important;
-        align-items: center !important;
-        justify-content: center !important;
-    }
-    .st-key-tl_dir_table button[kind="secondary"]:hover {
-        border-color: #ea580c !important;
-        background: #fff7ed !important;
-    }
-    .tl-tbl-code {
-        font-family: Consolas, Monaco, monospace;
-        font-size: 12px;
-        font-weight: 600;
-        background: #f1f5f9;
-        color: #334155;
-        padding: 2px 7px;
-        border-radius: 6px;
-        display: inline-block;
-    }
-    .tl-tbl-name {
-        font-weight: 600;
-        color: #0f172a;
-        font-size: 13.3px;
-    }
-    .tl-tbl-dept {
-        font-size: 12px;
-        background: #fff7ed;
-        color: #9a3412;
-        border: 1px solid #fed7aa;
-        padding: 2px 8px;
-        border-radius: 999px;
-        display: inline-block;
-        max-width: 100%;
-        overflow: hidden;
-        text-overflow: ellipsis;
-        white-space: nowrap;
-    }
-    .tl-tbl-mail {
-        font-size: 12.8px;
-        color: #334155;
-        word-break: break-all;
-    }
-
     /* Container-aware responsive breakpoints (tracks actual main area width, even with Sidebar open) */
     @container tl-main (max-width: 960px) {
         .tl-hero {
@@ -513,16 +404,16 @@ def inject_corporate_theme() -> None:
     }
 
     @container tl-main (max-width: 840px) {
-        /* Wrap multi-column Streamlit rows (3+ cols) below 840px into balanced 2-row groups (keep table rows intact) */
-        [data-testid="stHorizontalBlock"]:not(.st-key-tl_dir_table [data-testid="stHorizontalBlock"]):has(> div:nth-child(3)) {
+        /* Wrap multi-column Streamlit rows (3+ cols) below 840px into balanced 2-row groups */
+        [data-testid="stHorizontalBlock"]:has(> div:nth-child(3)) {
             flex-wrap: wrap !important;
             row-gap: 0.65rem !important;
         }
-        [data-testid="stHorizontalBlock"]:not(.st-key-tl_dir_table [data-testid="stHorizontalBlock"]):has(> div:nth-child(3)) > div:nth-child(-n+2) {
+        [data-testid="stHorizontalBlock"]:has(> div:nth-child(3)) > div:nth-child(-n+2) {
             flex: 1 1 250px !important;
             min-width: 210px !important;
         }
-        [data-testid="stHorizontalBlock"]:not(.st-key-tl_dir_table [data-testid="stHorizontalBlock"]):has(> div:nth-child(3)) > div:nth-child(n+3) {
+        [data-testid="stHorizontalBlock"]:has(> div:nth-child(3)) > div:nth-child(n+3) {
             flex: 1 1 115px !important;
             min-width: 105px !important;
         }
@@ -555,11 +446,11 @@ def inject_corporate_theme() -> None:
             font-size: 12.5px;
             padding: 0 8px;
         }
-        [data-testid="stHorizontalBlock"]:not(.st-key-tl_dir_table [data-testid="stHorizontalBlock"]) {
+        [data-testid="stHorizontalBlock"] {
             flex-wrap: wrap !important;
             row-gap: 0.5rem !important;
         }
-        [data-testid="stHorizontalBlock"]:not(.st-key-tl_dir_table [data-testid="stHorizontalBlock"]) > div {
+        [data-testid="stHorizontalBlock"] > div {
             flex: 1 1 100% !important;
             min-width: 100% !important;
         }
@@ -577,6 +468,38 @@ def inject_corporate_theme() -> None:
 """,
         unsafe_allow_html=True,
     )
+    with st.container(key="tl_tab_fill_js"):
+        st.html(
+            """<div style="display:none"><script>
+            (function () {
+                if (window.__tlTabFillBound) return;
+                window.__tlTabFillBound = true;
+                document.addEventListener("keydown", function (e) {
+                    if (e.key !== "Tab" || e.shiftKey || e.ctrlKey || e.altKey || e.metaKey) return;
+                    var ta = e.target;
+                    if (!ta || ta.tagName !== "TEXTAREA" || !ta.closest(".st-key-t1_note_txt")) return;
+                    if (ta.value.trim() !== "" || !ta.placeholder) return;
+                    var sample = ta.placeholder.replace(/^Ví\\s*dụ\\s*:\\s*/i, "").trim();
+                    if (!sample) return;
+                    e.preventDefault();
+                    e.stopPropagation();
+                    var prev = ta.value;
+                    var desc = Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, "value");
+                    if (desc && desc.set) {
+                        desc.set.call(ta, sample);
+                    } else {
+                        ta.value = sample;
+                    }
+                    if (ta._valueTracker) {
+                        ta._valueTracker.setValue(prev);
+                    }
+                    ta.dispatchEvent(new Event("input", { bubbles: true }));
+                    ta.setSelectionRange(sample.length, sample.length);
+                }, true);
+            })();
+            </script></div>""",
+            unsafe_allow_javascript=True,
+        )
 
 
 def smtp_status_badge(config_loaded: bool, smtp_state: str) -> tuple[str, str]:

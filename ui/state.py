@@ -40,7 +40,6 @@ def init_session_state() -> None:
         "smtp_from": constants.SMTP_FROM_ADDRESS or constants.SMTP_USER,
         "smtp_state": "untested",  # 'untested' | 'verified' | 'failed'
         "temp_dir": None,
-        "logo_temp_dir": None,
         "processing_results": None,
         "results_zip_bytes": b"",
         "broadcast_results": None,
@@ -71,7 +70,8 @@ def init_session_state() -> None:
             ok, cfg, _ = constants.parse_company_config_bytes(constants.LOCAL_CONFIG_PATH.read_bytes())
             if ok and cfg:
                 for k, v in cfg.items():
-                    st.session_state[k] = v
+                    if k != "logged_out":
+                        st.session_state[k] = v
 
         st.session_state.config_loaded = bool(st.session_state.smtp_email and st.session_state.smtp_password)
 
@@ -87,7 +87,7 @@ def build_company_config(sheet_meta: dict) -> dict:
 
 
 def build_email_sender(comp_name: str, sender_label: str = "") -> EmailSender:
-    default_name = f"Phòng HCNS - {comp_name}" if comp_name else "Phòng HCNS"
+    default_name = f"Phòng Kế toán - {comp_name}" if comp_name else "Phòng Kế toán"
     return EmailSender(
         st.session_state.smtp_email,
         st.session_state.smtp_password,
@@ -106,6 +106,7 @@ def current_config_dict(**overrides) -> dict:
         "footer_text": st.session_state.footer_text,
         "document_id": st.session_state.document_id,
         "effectivity_date": st.session_state.effectivity_date,
+        "company_logo_path": st.session_state.company_logo_path,
         "smtp_server": st.session_state.smtp_server,
         "smtp_port": st.session_state.smtp_port,
         "smtp_secure": st.session_state.smtp_secure,
@@ -133,7 +134,8 @@ def apply_session_config(
 ) -> None:
     """Write normalized config keys into session_state and bump settings revision."""
     for k, v in cfg.items():
-        st.session_state[k] = v
+        if k != "logged_out":
+            st.session_state[k] = v
     st.session_state.config_loaded = config_loaded
     st.session_state.smtp_state = smtp_state
     st.session_state.editing_smtp = editing_smtp
@@ -141,11 +143,23 @@ def apply_session_config(
 
 
 def handle_json_config_upload(uploaded_cfg, *, flash_ok_key: str, flash_err_key: str) -> None:
-    """Validate an uploaded company_config.json, verify SMTP if present, persist, and rerun."""
+    """Validate an uploaded company_config.json, preserve same-account saved password, verify SMTP, and rerun."""
     ok, parsed_cfg, msg = constants.parse_company_config_bytes(uploaded_cfg.getvalue())
     if not ok or not parsed_cfg:
         st.error(msg)
         return
+
+    cur_email = str(st.session_state.get("smtp_email") or "").strip().lower()
+    cur_pwd = str(st.session_state.get("smtp_password") or "")
+    new_email = str(parsed_cfg.get("smtp_email") or "").strip()
+    if (
+        not parsed_cfg.get("logged_out")
+        and new_email
+        and not parsed_cfg.get("smtp_password")
+        and cur_pwd
+        and new_email.lower() == cur_email
+    ):
+        parsed_cfg["smtp_password"] = cur_pwd
 
     has_creds = bool(parsed_cfg["smtp_email"] and parsed_cfg["smtp_password"])
     if has_creds:
@@ -159,6 +173,10 @@ def handle_json_config_upload(uploaded_cfg, *, flash_ok_key: str, flash_err_key:
                 parsed_cfg["smtp_from"],
             )
         smtp_state = "verified" if smtp_ok else "failed"
+    elif new_email and not parsed_cfg.get("logged_out"):
+        smtp_ok, smtp_msg = False, "File JSON không kèm mật khẩu SMTP"
+        smtp_state = "untested"
+        msg = "Đã nạp cấu hình công ty. File JSON không kèm mật khẩu SMTP — vui lòng nhập mật khẩu để gửi mail."
     else:
         smtp_ok, smtp_msg = False, "Đã đăng xuất"
         smtp_state = "untested"

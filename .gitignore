@@ -22,6 +22,8 @@ dist/*
 # Data files - exclude actual payroll data but keep templates
 *.xlsx
 !templates/payroll_template.xlsx
+templates/default_contacts.json
+custom_logo_*
 payslips/
 *.pdf
 *.db

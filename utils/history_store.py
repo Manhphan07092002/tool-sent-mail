@@ -50,6 +50,12 @@ def _vn_match(haystack: str, needle_fold: str, needle_ascii: str) -> bool:
     return bool(needle_ascii) and (needle_ascii in _vn_strip_accents(haystack))
 
 
+def vn_matches(haystack: str, query: str) -> bool:
+    """Case- and Vietnamese-accent-insensitive substring check."""
+    q = query.strip()
+    return True if not q else _vn_match(haystack, _vn_fold(q), _vn_strip_accents(q))
+
+
 def _connect(db_path: Path) -> sqlite3.Connection:
     Path(db_path).parent.mkdir(parents=True, exist_ok=True)
     return sqlite3.connect(db_path, timeout=10)
@@ -192,6 +198,13 @@ def record_sent(
     status_clean = unicodedata.normalize("NFC", str(status or "Đã gửi")).strip() or "Đã gửi"
     detail_clean = unicodedata.normalize("NFC", str(detail or "")).strip()
 
+    try:
+        net_val = 0.0 if net_pay is None else float(net_pay)
+        if net_val != net_val:
+            net_val = 0.0
+    except (TypeError, ValueError):
+        net_val = 0.0
+
     with closing(_connect(target)) as conn, conn:
         conn.execute(
             """
@@ -207,7 +220,7 @@ def record_sent(
                 unicodedata.normalize("NFC", str(emp_no or "")).strip(),
                 unicodedata.normalize("NFC", str(name or "")).strip(),
                 str(email or "").strip().lower(),
-                float(net_pay or 0.0),
+                net_val,
                 str(pdf_password or "").strip(),
                 mode_clean,
                 status_clean,
@@ -418,21 +431,6 @@ def unlock_history_records(
         return int(cur.rowcount or 0)
 
 
-def delete_history_records(
-    record_ids: Iterable[int],
-    db_path: Optional[Path] = None,
-) -> int:
-    """Delete specific history row IDs."""
-    target = _ensure_db(db_path, create_if_missing=False)
-    ids = [int(i) for i in (record_ids or [])]
-    if target is None or not ids:
-        return 0
-    placeholders = ",".join("?" for _ in ids)
-    with closing(_connect(target)) as conn, conn:
-        cur = conn.execute(f"DELETE FROM send_history WHERE id IN ({placeholders})", ids)
-        return int(cur.rowcount or 0)
-
-
 def export_db_bytes(db_path: Optional[Path] = None) -> bytes:
     """Create a transactionally consistent binary snapshot using SQLite's online backup API."""
     target = _ensure_db(db_path, create_if_missing=False)
@@ -446,9 +444,6 @@ def export_db_bytes(db_path: Optional[Path] = None) -> bytes:
         return tmp_path.read_bytes()
     finally:
         tmp_path.unlink(missing_ok=True)
-
-
-snapshot_db_bytes = export_db_bytes
 
 
 def get_db_stats(db_path: Optional[Path] = None) -> dict:
@@ -590,6 +585,25 @@ def delete_company_contacts(contact_ids: Iterable[int], db_path: Optional[Path] 
     placeholders = ",".join("?" for _ in ids)
     with closing(_connect(target)) as conn, conn:
         cur = conn.execute(f"DELETE FROM company_contacts WHERE id IN ({placeholders})", ids)
+        return int(cur.rowcount or 0)
+
+
+def replace_contact_email(old_email: str, new_email: str, db_path: Optional[Path] = None) -> int:
+    """Replace an outdated email in company_contacts without violating UNIQUE(email)."""
+    target = _ensure_db(db_path, create_if_missing=False)
+    old_m = str(old_email or "").strip().lower()
+    new_m = str(new_email or "").strip().lower()
+    if target is None or not old_m or not new_m or old_m == new_m or "@" not in new_m:
+        return 0
+    now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    with closing(_connect(target)) as conn, conn:
+        if conn.execute("SELECT 1 FROM company_contacts WHERE lower(email) = ?", (new_m,)).fetchone():
+            cur = conn.execute("DELETE FROM company_contacts WHERE lower(email) = ?", (old_m,))
+            return int(cur.rowcount or 0)
+        cur = conn.execute(
+            "UPDATE company_contacts SET email = ?, updated_at = ? WHERE lower(email) = ?",
+            (new_m, now_str, old_m),
+        )
         return int(cur.rowcount or 0)
 
 

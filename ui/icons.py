@@ -15,8 +15,6 @@ UI_FONT_PATH: Path = constants.BUNDLE_DIR / "assets" / "fonts" / "uicons-bold-ro
 # Exact Unicode codepoints from @flaticon/flaticon-uicons 3.0.0 (uicons-bold-rounded)
 UICONS: dict[str, str] = {
     "add": "\ue02e",
-    "angle-left": "\ue08e",
-    "angle-right": "\ue08f",
     "ballot-check": "\ue17b",
     "briefcase": "\ue2af",
     "building": "\ue2d5",
@@ -156,6 +154,9 @@ def build_uicons_css() -> str:
         (".st-key-t1_btn_browse_dir button", "folder-open"),
         (".st-key-t1_btn_dispatch button", "rocket-lunch"),
         (".st-key-t1_btn_retry button", "group-arrows-rotate"),
+        (".st-key-t1_btn_save_mail_only button", "floppy-disks"),
+        (".st-key-t1_dl_updated_xlsx button", "file-excel"),
+        (".st-key-t1_step1_dl_updated_xlsx button", "file-excel"),
         (".st-key-t1_dl_csv button", "file-csv"),
         (".st-key-t1_dl_zip button", "file-zipper"),
         (".st-key-t1_btn_clear button", "trash-empty"),
@@ -167,9 +168,9 @@ def build_uicons_css() -> str:
         (".st-key-bc_none_btn button", "square"),
         (".st-key-bc_edit_sel_btn button", "customize-edit"),
         (".st-key-bc_del_sel_btn button", "trash-empty"),
-        (".st-key-bc_pg_prev button", "angle-left"),
         (".st-key-btn_bc_open_confirm button", "megaphone"),
         (".st-key-btn_bc_retry button", "group-arrows-rotate"),
+        (".st-key-bc_dl_updated_xlsx button", "file-excel"),
         (".st-key-bc_dl_csv button", "file-csv"),
         (".st-key-btn_bc_clear button", "trash-empty"),
         # Tab 3 Reports buttons
@@ -203,12 +204,7 @@ def build_uicons_css() -> str:
         ('[class*="st-key-sub_"] button', "folders"),
     ]
     icon_only_selectors = [
-        ('[class*="st-key-bc_edit_"] button', "customize-edit"),
-        ('[class*="st-key-bc_del_"] button', "trash-empty"),
         ('[class*="st-key-del_test_"] button', "circle-xmark"),
-    ]
-    after_selectors = [
-        (".st-key-bc_pg_next button", "angle-right"),
     ]
     tab_selectors = [
         ('.st-key-tl_main_tabs [data-baseweb="tab"]:nth-child(1)', "paper-plane-top"),
@@ -256,13 +252,11 @@ def build_uicons_css() -> str:
 
     all_btn_css = ",\n    ".join(f"{sel}::before" for sel, _ in button_selectors)
     all_icon_only_css = ",\n    ".join(f"{sel}::before" for sel, _ in icon_only_selectors)
-    all_after_css = ",\n    ".join(f"{sel}::after" for sel, _ in after_selectors)
     all_tab_css = ",\n    ".join(f"{sel}::before" for sel, _ in tab_selectors)
     all_exp_css = ",\n    ".join(f"{sel}::before" for sel, _ in expander_selectors)
     all_lbl_css = ",\n    ".join(f"{sel}::before" for sel, _ in label_selectors)
 
     btn_rules = _selector_rules([(s, "before", ic) for s, ic in button_selectors + icon_only_selectors])
-    after_rules = _selector_rules([(s, "after", ic) for s, ic in after_selectors])
     tab_rules = _selector_rules([(s, "before", ic) for s, ic in tab_selectors])
     exp_rules = _selector_rules([(s, "before", ic) for s, ic in expander_selectors])
     lbl_rules = _selector_rules([(s, "before", ic) for s, ic in label_selectors])
@@ -343,18 +337,6 @@ def build_uicons_css() -> str:
         margin: 0 !important;
         -webkit-font-smoothing: antialiased;
     }}
-    {all_after_css} {{
-        font-family: "uicons-bold-rounded" !important;
-        font-style: normal !important;
-        font-weight: 400 !important;
-        font-size: 15px;
-        line-height: 1;
-        display: inline-flex;
-        align-items: center;
-        margin-left: 7px;
-        vertical-align: middle;
-        -webkit-font-smoothing: antialiased;
-    }}
     {all_tab_css} {{
         font-family: "uicons-bold-rounded" !important;
         font-style: normal !important;
@@ -383,19 +365,11 @@ def build_uicons_css() -> str:
     }}
 
     /* Icon-only button cleanup so empty markdown paragraph doesn't offset icon */
-    [class*="st-key-bc_edit_"] button [data-testid="stMarkdownContainer"],
-    [class*="st-key-bc_del_"] button [data-testid="stMarkdownContainer"],
     [class*="st-key-del_test_"] button [data-testid="stMarkdownContainer"] {{
         display: none !important;
     }}
-    [class*="st-key-bc_del_"] button:hover {{
-        color: #dc2626 !important;
-        border-color: #fca5a5 !important;
-        background: #fef2f2 !important;
-    }}
 
     {btn_rules}
-    {after_rules}
     {tab_rules}
     {exp_rules}
     {lbl_rules}

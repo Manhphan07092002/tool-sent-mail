@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from datetime import datetime
 from pathlib import Path
 
 import pandas as pd
@@ -17,6 +18,10 @@ from ui.cache import (
     db_cache_sig,
     run_payslip_with_progress,
 )
+from ui.components.directory_table import (
+    render_failed_recipients_editor,
+    validate_recipient_email_edits,
+)
 from ui.dialogs import open_confirm_send_dialog, open_folder_picker_dialog
 from ui.icons import fi, sec_heading
 from ui.state import (
@@ -30,6 +35,7 @@ from ui.state import (
 from ui.styles import render_kpi_cards, render_workflow_steps
 from utils import history_store, validators
 from utils.email_sender import run_test_payslip_emails
+from utils.excel_handler import update_payroll_emails_bytes
 from utils.temp_storage import build_zip_bytes, cleanup_temp_dir, make_temp_dir
 
 
@@ -110,12 +116,13 @@ def _render_payroll_editor(
             if selected_depts:
                 vis_mask &= df["Department"].isin(selected_depts)
             if emp_kw:
-                kw_match = (
-                    df["Name"].str.lower().str.contains(emp_kw, na=False, regex=False)
-                    | df["EmployeeNumber"].str.lower().str.contains(emp_kw, na=False, regex=False)
-                    | df["Email"].str.lower().str.contains(emp_kw, na=False, regex=False)
+                vis_mask &= pd.Series(
+                    [
+                        history_store.vn_matches(f"{n} {e} {m}", emp_kw)
+                        for n, e, m in zip(df["Name"], df["EmployeeNumber"], df["Email"])
+                    ],
+                    index=df.index,
                 )
-                vis_mask &= kw_match
             if only_warn_btn and warn_indices:
                 vis_mask &= df.index.isin(warn_indices)
 
@@ -383,6 +390,8 @@ def _render_dispatch_card(
         st.session_state.last_custom_note = custom_email_note
         st.session_state.last_send_delay = float(send_delay_sec)
         st.session_state.last_use_random_pwd = bool(use_random_password)
+        st.session_state.last_dry_run = bool(dry_run)
+        st.session_state.last_output_dir = st.session_state.output_directory
         st.session_state.last_sheet_meta = sheet_meta
 
         action_label = (
@@ -465,6 +474,30 @@ def _render_dispatch_card(
                 st.rerun()
 
 
+def _render_patched_download_bar(note_text: str, *, key: str, primary: bool = False) -> None:
+    patched_bytes = st.session_state.get("patched_payroll_bytes") or b""
+    if not patched_bytes:
+        return
+    p_name = st.session_state.get("patched_payroll_name") or "bang_luong_cap_nhat.xlsx"
+    p_mime = (
+        "text/csv"
+        if p_name.lower().endswith(".csv")
+        else "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+    )
+    c_msg, c_btn = st.columns([2.1, 1.2], vertical_alignment="center")
+    (c_msg.success if primary else c_msg.info)(note_text.format(name=p_name))
+    with c_btn:
+        st.download_button(
+            f"Tải file đã cập nhật ({p_name})",
+            data=patched_bytes,
+            file_name=p_name,
+            mime=p_mime,
+            type="primary" if primary else "secondary",
+            width="stretch",
+            key=key,
+        )
+
+
 def _render_batch_results(payroll_period: str) -> None:
     if st.session_state.processing_results is None:
         return
@@ -473,6 +506,10 @@ def _render_batch_results(payroll_period: str) -> None:
     results_df = st.session_state.processing_results
     with st.container(key="tl_exp_batch"):
         with st.expander("Kết quả xử lý phiên vừa chạy", expanded=True):
+            retry_flash_err = st.session_state.pop("t1_retry_flash_err", None)
+            if retry_flash_err:
+                st.error(retry_flash_err)
+
             c1, c2, c3 = st.columns(3)
             c1.metric("Thành công", len(results_df[results_df["Status"].isin(["Đã gửi", "Đã tạo PDF"])]))
             c2.metric("Thất bại / Chưa gửi", len(results_df[results_df["Status"].isin(["Thất bại", "Vượt hạn mức"])]))
@@ -491,48 +528,171 @@ def _render_batch_results(payroll_period: str) -> None:
 
             failed_rows_df = results_df[results_df["Status"].isin(["Thất bại", "Lỗi", "Vượt hạn mức"])]
             if not failed_rows_df.empty and st.session_state.get("df") is not None and "_row_idx" in results_df.columns:
-                if st.button(f"Chỉ gửi lại {len(failed_rows_df)} nhân sự bị lỗi / vượt hạn mức", type="primary", width="stretch", key="t1_btn_retry"):
-                    if st.session_state.temp_dir is None:
-                        st.session_state.temp_dir = make_temp_dir()
-                    retry_indices = [i for i in failed_rows_df["_row_idx"].tolist() if i in st.session_state.df.index]
-                    retry_target_df = st.session_state.df.loc[retry_indices]
-                    retry_cfg = build_company_config(st.session_state.get("last_sheet_meta", {}))
-                    retried_list, _, retry_err = run_payslip_with_progress(
-                        retry_target_df,
-                        dry_run=False,
-                        use_random_password=st.session_state.get("last_use_random_pwd", True),
-                        custom_note=st.session_state.get("last_custom_note", ""),
-                        send_delay_sec=st.session_state.get("last_send_delay", 0.5),
-                        pdf_output_dir=st.session_state.temp_dir,
-                        company_config=retry_cfg,
-                        logo_path=st.session_state.company_logo_path,
+                was_dry_run = bool(st.session_state.get("last_dry_run", False))
+                retry_rev = int(st.session_state.get("retry_editor_rev", 0))
+                ed_state = render_failed_recipients_editor(
+                    failed_rows_df,
+                    name_col="Employee",
+                    name_label="Nhân viên",
+                    editor_key=f"t1_failed_editor_{retry_rev}_{len(failed_rows_df)}",
+                    hint_target="file Excel bảng lương",
+                )
+                orig_indices = ed_state["orig_indices"]
+                chosen_positions = ed_state["chosen_pos"]
+                chosen_changed = ed_state["chosen_changed"]
+                all_changed = ed_state["all_changed"]
+                chosen_cnt = len(chosen_positions)
+
+                if was_dry_run:
+                    retry_label = (
+                        f"Cập nhật {len(chosen_changed)} Email & Xuất lại PDF ({chosen_cnt} nhân sự)"
+                        if chosen_changed
+                        else f"Xuất lại PDF cho {chosen_cnt} nhân sự bị lỗi"
                     )
-                    if retry_err:
-                        history_store.log_activity(
-                            "Gửi mail thật",
-                            f"Gửi bù thất bại do lỗi kết nối ({len(retry_target_df)} nhân sự)",
-                            payroll_period=payroll_period,
-                            detail=retry_err,
-                            status="Thất bại",
+                else:
+                    retry_label = (
+                        f"Cập nhật {len(chosen_changed)} Email & Gửi lại ({chosen_cnt} nhân sự)"
+                        if chosen_changed
+                        else f"Chỉ gửi lại {chosen_cnt} nhân sự bị lỗi / vượt hạn mức"
+                    )
+
+                def _apply_email_changes(target_pos: list[int], target_changes: dict) -> bool:
+                    errs = validate_recipient_email_edits(
+                        target_positions=target_pos,
+                        orig_indices=orig_indices,
+                        orig_names=ed_state["orig_names"],
+                        new_emails=ed_state["new_emails"],
+                        changed_map=target_changes,
+                        full_df=st.session_state.df,
+                    )
+                    if errs:
+                        st.error("**Vui lòng kiểm tra lại địa chỉ Email vừa sửa:**\n" + "\n".join(errs))
+                        return False
+                    if not target_changes:
+                        return True
+
+                    overrides = dict(st.session_state.get("email_overrides") or {})
+                    upd_res = results_df.copy()
+                    for ri, (old_m, new_m) in target_changes.items():
+                        overrides[ri] = new_m
+                        if ri in st.session_state.df.index:
+                            st.session_state.df.loc[ri, "Email"] = new_m
+                        upd_res.loc[upd_res["_row_idx"] == ri, "Email"] = new_m
+                        history_store.replace_contact_email(old_m, new_m)
+
+                    st.session_state.email_overrides = overrides
+                    st.session_state.processing_results = upd_res
+                    st.session_state.dir_rev = int(st.session_state.get("dir_rev", 0)) + 1
+                    st.session_state.editor_rev = int(st.session_state.get("editor_rev", 0)) + 1
+                    st.session_state.retry_editor_rev = retry_rev + 1
+
+                    raw_src = st.session_state.get("active_raw_bytes")
+                    fname_src = st.session_state.get("active_file_name") or "bang_luong_cap_nhat.xlsx"
+                    if raw_src:
+                        st.session_state.patched_payroll_bytes = update_payroll_emails_bytes(
+                            raw_src,
+                            fname_src,
+                            st.session_state.get("active_sheet_name", 0),
+                            st.session_state.get("last_sheet_meta") or {},
+                            overrides,
                         )
-                        st.error(retry_err)
-                    elif retried_list is not None:
-                        retry_ok = sum(1 for r in retried_list if r["Status"] == "Đã gửi")
-                        history_store.log_activity(
-                            "Gửi mail thật",
-                            f"Gửi bù dòng lỗi: {retry_ok}/{len(retry_target_df)} thành công",
-                            payroll_period=payroll_period,
-                            status="Thành công" if retry_ok == len(retry_target_df) else ("Cảnh báo" if retry_ok > 0 else "Thất bại"),
+                        st.session_state.patched_payroll_name = fname_src
+
+                    history_store.log_activity(
+                        "Cập nhật Email bảng lương",
+                        f"Sửa {len(target_changes)} địa chỉ email lỗi trong bảng lương",
+                        payroll_period=payroll_period,
+                        detail=", ".join(f"{om} -> {nm}" for om, nm in list(target_changes.values())[:5]),
+                    )
+                    return True
+
+                if all_changed:
+                    act_retry_c, act_save_c = st.columns([2, 1.15])
+                else:
+                    act_retry_c, act_save_c = st.container(), None
+
+                with act_retry_c:
+                    clicked_retry = st.button(
+                        retry_label,
+                        type="primary",
+                        width="stretch",
+                        disabled=chosen_cnt == 0,
+                        key="t1_btn_retry",
+                    )
+                clicked_save_only = False
+                if act_save_c is not None:
+                    with act_save_c:
+                        clicked_save_only = st.button(
+                            f"Chỉ lưu {len(all_changed)} Email vào Excel",
+                            width="stretch",
+                            key="t1_btn_save_mail_only",
                         )
-                        updated_df = results_df.copy()
-                        for item in retried_list:
-                            match = updated_df["_row_idx"] == item["_row_idx"]
-                            for col_k, val_k in item.items():
-                                updated_df.loc[match, col_k] = val_k
-                        st.session_state.processing_results = updated_df
-                        pdf_list = updated_df["PDF"].tolist() if "PDF" in updated_df.columns else []
-                        st.session_state.results_zip_bytes = build_zip_bytes(pdf_list)
+
+                if clicked_save_only:
+                    all_changed_pos = [p for p, ri in enumerate(orig_indices) if ri in all_changed]
+                    if _apply_email_changes(all_changed_pos, all_changed):
+                        st.toast("Đã cập nhật địa chỉ Email mới vào bảng lương!")
                         st.rerun()
+
+                if clicked_retry:
+                    if _apply_email_changes(chosen_positions, chosen_changed):
+                        cur_results_df = st.session_state.processing_results
+                        if was_dry_run:
+                            retry_out_dir = st.session_state.get("last_output_dir") or st.session_state.output_directory
+                        else:
+                            if st.session_state.temp_dir is None:
+                                st.session_state.temp_dir = make_temp_dir()
+                            retry_out_dir = st.session_state.temp_dir
+                        retry_indices = [orig_indices[p] for p in chosen_positions if orig_indices[p] in st.session_state.df.index]
+                        retry_target_df = st.session_state.df.loc[retry_indices]
+                        retry_cfg = build_company_config(st.session_state.get("last_sheet_meta", {}))
+                        retried_list, _, retry_err = run_payslip_with_progress(
+                            retry_target_df,
+                            dry_run=was_dry_run,
+                            use_random_password=st.session_state.get("last_use_random_pwd", True),
+                            custom_note=st.session_state.get("last_custom_note", ""),
+                            send_delay_sec=st.session_state.get("last_send_delay", 0.5),
+                            pdf_output_dir=retry_out_dir,
+                            company_config=retry_cfg,
+                            logo_path=st.session_state.company_logo_path,
+                        )
+                        if retry_err:
+                            history_store.log_activity(
+                                "Gửi mail thật",
+                                f"Gửi bù thất bại do lỗi kết nối ({len(retry_target_df)} nhân sự)",
+                                payroll_period=payroll_period,
+                                detail=retry_err,
+                                status="Thất bại",
+                            )
+                            if chosen_changed:
+                                st.session_state.t1_retry_flash_err = retry_err
+                                st.rerun()
+                            st.error(retry_err)
+                        elif retried_list is not None:
+                            ok_status = "Đã tạo PDF" if was_dry_run else "Đã gửi"
+                            retry_ok = sum(1 for r in retried_list if r["Status"] == ok_status)
+                            history_store.log_activity(
+                                "Xuất PDF chạy thử" if was_dry_run else "Gửi mail thật",
+                                f"{'Xuất lại' if was_dry_run else 'Gửi bù'} dòng lỗi: {retry_ok}/{len(retry_target_df)} thành công",
+                                payroll_period=payroll_period,
+                                status="Thành công" if retry_ok == len(retry_target_df) else ("Cảnh báo" if retry_ok > 0 else "Thất bại"),
+                            )
+                            updated_df = cur_results_df.copy()
+                            for item in retried_list:
+                                match = updated_df["_row_idx"] == item["_row_idx"]
+                                for col_k, val_k in item.items():
+                                    updated_df.loc[match, col_k] = val_k
+                            st.session_state.processing_results = updated_df
+                            pdf_list = updated_df["PDF"].tolist() if "PDF" in updated_df.columns else []
+                            st.session_state.results_zip_bytes = build_zip_bytes(pdf_list)
+                            st.rerun()
+
+            _render_patched_download_bar(
+                f"Đã cập nhật **{len(st.session_state.get('email_overrides') or {})} địa chỉ Email mới** "
+                "vào file `{name}` (giữ nguyên định dạng & công thức kế toán).",
+                key="t1_dl_updated_xlsx",
+                primary=True,
+            )
 
             dl_c1, dl_c2, dl_c3 = st.columns(3)
             with dl_c1:
@@ -565,6 +725,21 @@ def _render_batch_results(payroll_period: str) -> None:
                     st.rerun()
 
 
+def default_payslip_note_example(payroll_period: str = "") -> str:
+    """Build a context-aware monthly feedback note example (05th of the month following payroll_period)."""
+    m = re.search(r"(\d{1,2})\s*[./-]\s*(20\d{2})", str(payroll_period or ""))
+    if m and 1 <= int(m.group(1)) <= 12:
+        month, year = int(m.group(1)), int(m.group(2))
+    else:
+        now = datetime.now()
+        month, year = now.month, now.year
+    next_m, next_y = (1, year + 1) if month == 12 else (month + 1, year)
+    return (
+        f"Anh/chị vui lòng kiểm tra phiếu lương và phản hồi về Phòng Kế toán "
+        f"trước 17h00 ngày 05/{next_m:02d}/{next_y}."
+    )
+
+
 def _render_loaded_workspace(
     df: pd.DataFrame,
     file_sig: str,
@@ -572,7 +747,7 @@ def _render_loaded_workspace(
     sheet_meta: dict,
     audit_df: pd.DataFrame,
     warn_indices: set,
-) -> None:
+) -> tuple[pd.DataFrame, pd.DataFrame]:
     kpi_slot = st.empty()
     _render_audit_warnings(audit_df, warn_indices)
     working_df, selected_df = _render_payroll_editor(df, file_sig, payroll_period, warn_indices, kpi_slot)
@@ -602,9 +777,10 @@ def _render_loaded_workspace(
                 help="Khoảng nghỉ giữa mỗi email giúp tránh bị máy chủ khóa tạm thời khi gửi đông người.",
                 key="t1_delay_num",
             )
+        note_example = default_payslip_note_example(payroll_period)
         custom_email_note = st.text_area(
-            "Lời nhắn thông báo bổ sung trong nội dung email kỳ này (tùy chọn)",
-            placeholder="Ví dụ: Anh/chị vui lòng kiểm tra phiếu lương và phản hồi về Phòng HCNS trước 17h00 ngày 05/12/2026.",
+            "Lời nhắn thông báo bổ sung trong nội dung email kỳ này (tùy chọn — nhấn phím Tab để điền mẫu nhanh)",
+            placeholder=f"Ví dụ: {note_example}",
             height=68,
             key="t1_note_txt",
         )
@@ -626,6 +802,7 @@ def _render_loaded_workspace(
         send_delay_sec=float(send_delay_sec),
         custom_email_note=custom_email_note,
     )
+    return working_df, selected_df
 
 
 def render_dispatch_tab() -> PayrollContext:
@@ -671,17 +848,29 @@ def render_dispatch_tab() -> PayrollContext:
             st.error(f"Lỗi khi đọc file bảng lương: {e}")
 
         if df is not None:
+            raw_bytes = uploaded_file.getvalue()
+            file_sig = f"{uploaded_file.name}:{len(raw_bytes)}:{selected_sheet}"
+            is_new_file = st.session_state.get("active_file_sig") != file_sig
+            overrides = {} if is_new_file else (st.session_state.get("email_overrides") or {})
+            if overrides:
+                df = df.copy()
+                for r_idx, new_mail in overrides.items():
+                    if r_idx in df.index:
+                        df.loc[r_idx, "Email"] = new_mail
+
             is_valid, validation_errors = validators.validate_excel_data(df, constants.REQUIRED_COLUMNS)
 
             if is_valid:
-                file_sig = f"{uploaded_file.name}:{len(uploaded_file.getvalue())}:{selected_sheet}"
-                is_new_file = st.session_state.get("active_file_sig") != file_sig
                 if is_new_file:
                     if st.session_state.temp_dir:
                         cleanup_temp_dir(st.session_state.temp_dir)
                         st.session_state.temp_dir = None
                     st.session_state.processing_results = None
                     st.session_state.results_zip_bytes = b""
+                    st.session_state.email_overrides = {}
+                    st.session_state.patched_payroll_bytes = b""
+                    st.session_state.patched_payroll_name = ""
+                    st.session_state.retry_editor_rev = 0
                     st.session_state.active_file_sig = file_sig
                     st.session_state.editor_rev = 0
                     st.session_state.editor_state_df = pd.DataFrame(
@@ -692,6 +881,15 @@ def render_dispatch_tab() -> PayrollContext:
                         },
                         index=df.index,
                     )
+                st.session_state.active_raw_bytes = raw_bytes
+                st.session_state.active_file_name = uploaded_file.name
+                st.session_state.active_sheet_name = selected_sheet
+
+                if overrides and st.session_state.processing_results is None:
+                    _render_patched_download_bar(
+                        f"Đang áp dụng **{len(overrides)} địa chỉ Email đã chỉnh sửa** cho `{{name}}`.",
+                        key="t1_step1_dl_updated_xlsx",
+                    )
 
                 render_workflow_steps(
                     step_bar_slot,
@@ -699,7 +897,8 @@ def render_dispatch_tab() -> PayrollContext:
                     has_results=st.session_state.processing_results is not None,
                 )
                 payroll_period = df["PayrollPeriod"].iloc[0] if "PayrollPeriod" in df.columns else "N/A"
-                audit_df = cached_audit_payroll(df, file_sig)
+                audit_sig = f"{file_sig}:{sorted(overrides.items())}" if overrides else file_sig
+                audit_df = cached_audit_payroll(df, audit_sig)
                 if is_new_file:
                     history_store.log_activity(
                         "Nạp bảng lương",
@@ -708,13 +907,9 @@ def render_dispatch_tab() -> PayrollContext:
                         detail=f"Lưu ý đối soát: {len(audit_df)} mục",
                     )
                 warn_indices = set(audit_df["row_idx"].tolist()) if not audit_df.empty else set()
-
-                state_df = st.session_state.editor_state_df
-                working_df = df.copy()
-                working_df["Note"] = state_df["Note"]
-                working_df["PrintNote"] = state_df["PrintNote"]
-                st.session_state.df = working_df
-                selected_df = working_df[state_df["Send"].astype(bool)]
+                working_df, selected_df = _render_loaded_workspace(
+                    df, file_sig, payroll_period, sheet_meta, audit_df, warn_indices
+                )
                 ctx = PayrollContext(
                     loaded_valid=True,
                     working_df=working_df,
@@ -722,8 +917,6 @@ def render_dispatch_tab() -> PayrollContext:
                     sheet_meta=sheet_meta,
                     payroll_period=payroll_period,
                 )
-
-                _render_loaded_workspace(df, file_sig, payroll_period, sheet_meta, audit_df, warn_indices)
             else:
                 st.error("Dữ liệu bảng lương chưa hợp lệ để xử lý!")
                 for error in validation_errors:
